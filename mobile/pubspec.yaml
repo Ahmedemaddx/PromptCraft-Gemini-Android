@@ -39,7 +39,7 @@ dependencies:
 
   # Premium Material 3 Expressive UI, Typography & Motion
   google_fonts: ^8.0.0
-  dynamic_color: ^2.0.0
+  dynamic_color: ^1.7.0
   flutter_animate: ^4.5.2
 
 dev_dependencies:

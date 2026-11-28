@@ -7,7 +7,6 @@ import 'package:go_router/go_router.dart';
 import '../../app/theme/app_palette.dart';
 import '../../app/theme/app_theme.dart';
 import '../../core/constants/app_constants.dart';
-import '../../core/l10n/app_strings.dart';
 import '../../core/media/media_service.dart';
 import '../../core/media/native_bridge.dart';
 import '../../core/storage/app_settings_provider.dart';

@@ -20,7 +20,7 @@ Future<void> main() async {
 
   runApp(
     ProviderScope(
-      overrides: <Override>[
+      overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
       ],
       child: const PromptCraftApp(),
