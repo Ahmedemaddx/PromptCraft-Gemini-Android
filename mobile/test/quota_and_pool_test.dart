@@ -306,5 +306,48 @@ void main() {
         contains('timed out'),
       );
     });
+
+    test('never misclassifies unknown transport/TLS/timeout DioException as quota or serverError', () {
+      final unknownTls = DioException(
+        requestOptions: RequestOptions(path: 'https://example.workers.dev/v1/gemini/generate'),
+        type: DioExceptionType.unknown,
+        message: 'TlsException: Handshake failed | Native: SocketTimeoutException: timeout',
+      );
+      expect(classifyGeminiError(unknownTls), GeminiErrorKind.network);
+    });
+
+    test('classifies non-JSON 403 carrier/edge block as network error instead of quota', () async {
+      final dio = Dio();
+      dio.httpClientAdapter = _FakeCloudAdapter((options) async {
+        return ResponseBody.fromString(
+          '<html><body>Access Denied</body></html>',
+          403,
+          headers: <String, List<String>>{
+            Headers.contentTypeHeader: <String>['text/html'],
+          },
+        );
+      });
+
+      final client = GeminiApiClient(dio: dio);
+      await expectLater(
+        () => client.generatePromptViaCloud(
+          proxyBaseUrl: 'https://prompt-gemini-api.example.workers.dev',
+          deviceId: 'pg_test_device_123',
+          modelName: 'gemini-2.5-flash',
+          optimizedBytes: Uint8List.fromList(<int>[1, 2, 3]),
+          mimeType: 'image/jpeg',
+          origWidth: 1080,
+          origHeight: 1350,
+          mode: PromptMode.exactReplica,
+        ),
+        throwsA(
+          isA<GeminiApiException>().having(
+            (e) => e.kind,
+            'kind',
+            GeminiErrorKind.network,
+          ),
+        ),
+      );
+    });
   });
 }

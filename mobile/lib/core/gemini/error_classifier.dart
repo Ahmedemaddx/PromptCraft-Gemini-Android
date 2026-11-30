@@ -4,6 +4,8 @@ library;
 
 import 'package:dio/dio.dart';
 
+import '../cloud/cloud_service.dart';
+
 /// Structured error categories recognized across all Gemini API & Cloud Proxy calls.
 enum GeminiErrorKind {
   appDailyLimit,
@@ -25,11 +27,13 @@ class GeminiApiException implements Exception {
     required this.kind,
     required this.technicalDetail,
     this.usedBuiltInKeys = false,
+    this.serverQuota,
   });
 
   final GeminiErrorKind kind;
   final String technicalDetail;
   final bool usedBuiltInKeys;
+  final CloudQuotaSnapshot? serverQuota;
 
   bool get isQuotaOrRateLimit =>
       kind == GeminiErrorKind.appDailyLimit ||
@@ -37,11 +41,7 @@ class GeminiApiException implements Exception {
       kind == GeminiErrorKind.rateLimit;
 
   bool get shouldSuggestOwnKey =>
-      isQuotaOrRateLimit ||
-      kind == GeminiErrorKind.cloudNotConfigured ||
-      (usedBuiltInKeys &&
-          (kind == GeminiErrorKind.invalidKey ||
-              kind == GeminiErrorKind.serverError));
+      isQuotaOrRateLimit || kind == GeminiErrorKind.cloudNotConfigured;
 
   @override
   String toString() => technicalDetail;
@@ -104,21 +104,36 @@ const List<String> _modelNotFoundKeywords = <String>[
 
 const List<String> _networkKeywords = <String>[
   'socketexception',
+  'sockettimeoutexception',
+  'connectexception',
+  'failed to connect',
   'failed host lookup',
   'unknownhostexception',
   'network is unreachable',
+  'network unreachable',
   'connection refused',
   'connection reset',
   'connection closed',
   'connection abort',
+  'software caused connection',
   'broken pipe',
   'handshakeexception',
   'sslhandshakeexception',
+  'sslexception',
+  'sslpeerunverified',
+  'tlsexception',
+  'ioexception',
+  'eofexception',
   'certificate_verify_failed',
   'certpathvalidatorexception',
+  'certpath',
+  'trust anchor',
+  'not yet valid',
   'no address associated',
   'connection error',
   'badcertificate',
+  'timed out',
+  'timeout',
 ];
 
 const List<String> _transientKeywords = <String>[
@@ -129,9 +144,6 @@ const List<String> _transientKeywords = <String>[
   'unavailable',
   'overloaded',
   'deadline exceeded',
-  'timed out',
-  'timeout',
-  'connection',
   'internal error',
   'try again',
 ];
@@ -181,6 +193,7 @@ bool isDailyQuotaError(Object error) {
   if (error is GeminiApiException) {
     return error.kind == GeminiErrorKind.dailyQuota;
   }
+  if (error is DioException && error.response == null) return false;
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   if (_dailyQuotaKeywords.any(msg.contains)) return true;
   if (error is DioException && error.response?.statusCode == 429) {
@@ -194,6 +207,7 @@ bool isQuotaError(Object error) {
   if (error is GeminiApiException) {
     return error.isQuotaOrRateLimit;
   }
+  if (error is DioException && error.response == null) return false;
   if (error is DioException && error.response?.statusCode == 429) {
     return true;
   }
@@ -209,6 +223,7 @@ bool isInvalidKeyError(Object error) {
     return error.kind == GeminiErrorKind.invalidKey;
   }
   if (error is DioException) {
+    if (error.response == null) return false;
     final status = error.response?.statusCode;
     if (status == 401 || status == 403) return true;
   }
@@ -220,8 +235,9 @@ bool isModelNotFoundError(Object error) {
   if (error is GeminiApiException) {
     return error.kind == GeminiErrorKind.modelUnavailable;
   }
-  if (error is DioException && error.response?.statusCode == 404) {
-    return true;
+  if (error is DioException) {
+    if (error.response == null) return false;
+    if (error.response?.statusCode == 404) return true;
   }
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   return _modelNotFoundKeywords.any(msg.contains);
@@ -232,6 +248,10 @@ bool isNetworkError(Object error) {
     return error.kind == GeminiErrorKind.network;
   }
   if (error is DioException) {
+    // Any non-cancelled DioException without an HTTP response is ALWAYS a transport/network error
+    if (error.response == null && !CancelToken.isCancel(error)) {
+      return true;
+    }
     if (error.type == DioExceptionType.connectionError ||
         error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
@@ -271,11 +291,12 @@ bool isSchemaOrMediaResolutionArgError(Object error) {
 /// Classifies any API/network error into a structured [GeminiErrorKind].
 GeminiErrorKind classifyGeminiError(Object error) {
   if (error is GeminiApiException) return error.kind;
+  // Always detect transport / TLS / DNS / timeout errors BEFORE quota or server classification!
+  if (isNetworkError(error)) return GeminiErrorKind.network;
   if (isDailyQuotaError(error)) return GeminiErrorKind.dailyQuota;
   if (isQuotaError(error)) return GeminiErrorKind.rateLimit;
   if (isInvalidKeyError(error)) return GeminiErrorKind.invalidKey;
   if (isModelNotFoundError(error)) return GeminiErrorKind.modelUnavailable;
-  if (isNetworkError(error)) return GeminiErrorKind.network;
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   if (_safetyKeywords.any(msg.contains)) return GeminiErrorKind.safetyBlocked;
   if (isTransientError(error)) return GeminiErrorKind.serverError;

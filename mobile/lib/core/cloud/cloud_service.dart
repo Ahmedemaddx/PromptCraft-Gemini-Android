@@ -6,12 +6,8 @@
 /// - Downloads the optimal ABI APK directly into cache for native Package Installer
 library;
 
-import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../constants/app_constants.dart';
 import '../media/native_bridge.dart';
@@ -323,41 +319,6 @@ class CloudService {
       }
     }
     return apks.first.url;
-  }
-
-  /// Downloads the update APK directly into `<cacheDir>/updates/` (matching FileProvider paths)
-  /// with live progress callback so the app can trigger Android's native installer in-place.
-  Future<String> downloadUpdateApk(
-    String apkUrl, {
-    required void Function(int received, int total) onProgress,
-    CancelToken? cancelToken,
-  }) async {
-    final cacheDir = await getTemporaryDirectory();
-    final updatesDir = Directory(p.join(cacheDir.path, 'updates'));
-    if (!await updatesDir.exists()) {
-      await updatesDir.create(recursive: true);
-    }
-
-    final targetPath = p.join(updatesDir.path, 'prompt_gemini_update.apk');
-    final existing = File(targetPath);
-    if (await existing.exists()) {
-      await existing.delete();
-    }
-
-    await _dio.download(
-      apkUrl,
-      targetPath,
-      cancelToken: cancelToken,
-      onReceiveProgress: onProgress,
-      options: Options(
-        receiveTimeout: const Duration(minutes: 5),
-        headers: const <String, Object>{
-          'User-Agent': 'PromptGemini/$appVersion',
-        },
-      ),
-    );
-
-    return targetPath;
   }
 
   /// Fire-and-forget anonymous telemetry event for personal-key generations

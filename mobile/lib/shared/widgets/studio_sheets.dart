@@ -718,54 +718,57 @@ Future<void> showOwnKeySuggestionSheet(
                 color: p.textSecondary,
               ),
             ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.primarySoft,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: p.brandBlue.withValues(alpha: 0.35),
+            if (reason == OwnKeySuggestionReason.appDailyLimitReached ||
+                reason == OwnKeySuggestionReason.apiDailyQuota) ...<Widget>[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.primarySoft,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: p.brandBlue.withValues(alpha: 0.35),
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.schedule_rounded,
-                        size: 16,
-                        color: p.brandBlue,
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          s.t('quota_reset_line', <String, Object?>{
-                            'time': localTimeStr,
-                            'remaining': remDurStr,
-                          }),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: p.primaryText,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.schedule_rounded,
+                          size: 16,
+                          color: p.brandBlue,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            s.t('quota_reset_line', <String, Object?>{
+                              'time': localTimeStr,
+                              'remaining': remDurStr,
+                            }),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: p.primaryText,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    s.t('quota_reset_pacific_note'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.35,
-                      color: p.textSecondary,
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Text(
+                      s.t('quota_reset_pacific_note'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.35,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () {

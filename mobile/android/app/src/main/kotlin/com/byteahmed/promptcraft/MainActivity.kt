@@ -5,18 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedReader
-import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,6 +24,7 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "com.byteahmed.promptcraft/native"
         private const val GEMINI_PACKAGE = "com.google.android.apps.bard"
         private const val MAX_CLIPBOARD_BYTES = 25 * 1024 * 1024
+        private const val APP_USER_AGENT = "PromptGemini/2.1.2 (Android)"
     }
 
     private val httpExecutor = Executors.newCachedThreadPool()
@@ -73,11 +70,6 @@ class MainActivity : FlutterActivity() {
                                 "abi" to abi,
                             ),
                         )
-                    }
-
-                    "installApk" -> {
-                        val path = call.argument<String>("path")?.trim().orEmpty()
-                        result.success(installDownloadedApk(path))
                     }
 
                     "launchGeminiApp" -> {
@@ -146,39 +138,6 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-    }
-
-    private fun installDownloadedApk(filePath: String): String {
-        if (filePath.isEmpty()) return "failed"
-        val apkFile = File(filePath)
-        if (!apkFile.exists() || apkFile.length() <= 0L) return "failed"
-
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !packageManager.canRequestPackageInstalls()
-            ) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName"),
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(permIntent)
-                return "permission_required"
-            }
-
-            val authority = "$packageName.promptgemini.updater_provider"
-            val apkUri = FileProvider.getUriForFile(this, authority, apkFile)
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(installIntent)
-            "started"
-        } catch (_: Exception) {
-            "failed"
-        }
     }
 
     private fun canResolve(intent: Intent): Boolean {
@@ -287,11 +246,12 @@ class MainActivity : FlutterActivity() {
             val url = URL(urlStr)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = minOf(timeoutMs, 25000)
+                connectTimeout = minOf(timeoutMs, 22000)
                 readTimeout = timeoutMs
                 useCaches = false
                 instanceFollowRedirects = true
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", APP_USER_AGENT)
                 setRequestProperty("Connection", "close")
                 for ((k, v) in headers) {
                     if (k.isNotEmpty() && v.isNotEmpty()) {

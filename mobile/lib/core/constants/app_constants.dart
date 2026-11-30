@@ -4,8 +4,8 @@ library;
 
 const String appOrg = 'Prompt Gemini';
 const String appName = 'Prompt Gemini';
-const String appVersion = '2.1.1';
-const int appBuildNumber = 3;
+const String appVersion = '2.1.2';
+const int appBuildNumber = 4;
 
 // Official ByteAhmed, Updates Channels, Cloud Backend & Google Gemini URLs
 const String devWebsiteUrl = 'https://byteahmed.wuaze.com/';

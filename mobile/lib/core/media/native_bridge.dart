@@ -17,13 +17,6 @@ enum GeminiLaunchOutcome {
   webFallback,
 }
 
-/// Outcome of launching the Android native APK package installer.
-enum ApkInstallOutcome {
-  started,
-  permissionRequired,
-  failed,
-}
-
 /// Result of a native Android `HttpURLConnection` fallback request.
 class NativeHttpResponse {
   const NativeHttpResponse({
@@ -102,26 +95,6 @@ class NativeAndroidBridge {
       );
     } catch (e) {
       return NativeHttpResponse(error: e.toString());
-    }
-  }
-
-  /// Launches Android's native Package Installer for a downloaded update APK.
-  static Future<ApkInstallOutcome> installApk(String filePath) async {
-    if (!Platform.isAndroid || filePath.trim().isEmpty) {
-      return ApkInstallOutcome.failed;
-    }
-    try {
-      final res = await _channel.invokeMethod<String>(
-        'installApk',
-        <String, Object>{'path': filePath},
-      );
-      return switch (res) {
-        'started' => ApkInstallOutcome.started,
-        'permission_required' => ApkInstallOutcome.permissionRequired,
-        _ => ApkInstallOutcome.failed,
-      };
-    } catch (_) {
-      return ApkInstallOutcome.failed;
     }
   }
 

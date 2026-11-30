@@ -268,6 +268,7 @@ class GeminiApiClient {
           final errKind = respBody['error_kind']?.toString() ?? '';
           final msg =
               respBody['message']?.toString() ?? 'HTTP ${res.statusCode}';
+          final quotaSnap = CloudQuotaSnapshot.tryParse(respBody['quota']);
           if (errKind == 'invalid_argument') {
             final reqOpts = RequestOptions(
               path: '$cleanBase/v1/gemini/generate',
@@ -292,24 +293,38 @@ class GeminiApiClient {
             'server_error' => GeminiErrorKind.serverError,
             _ => res.statusCode == 429
                 ? GeminiErrorKind.rateLimit
-                : GeminiErrorKind.serverError,
+                : (res.statusCode == 403
+                    ? GeminiErrorKind.network
+                    : GeminiErrorKind.serverError),
           };
           throw GeminiApiException(
             kind: mappedKind,
             technicalDetail: msg,
             usedBuiltInKeys: true,
+            serverQuota: quotaSnap,
           );
         }
+        // Non-JSON error body (e.g. carrier firewall / Cloudflare edge 403 / captive portal)
+        final nonJsonKind = res.statusCode == 429
+            ? GeminiErrorKind.rateLimit
+            : (res.statusCode == 403 || res.statusCode == 0
+                ? GeminiErrorKind.network
+                : GeminiErrorKind.serverError);
         throw GeminiApiException(
-          kind: res.statusCode == 429
-              ? GeminiErrorKind.rateLimit
-              : GeminiErrorKind.serverError,
+          kind: nonJsonKind,
           technicalDetail: 'HTTP ${res.statusCode}: ${res.rawBody}',
           usedBuiltInKeys: true,
         );
       }
 
-      final body = res.data ?? <String, dynamic>{};
+      final body = res.data;
+      if (body == null) {
+        throw GeminiApiException(
+          kind: GeminiErrorKind.network,
+          technicalDetail: 'Non-JSON captive portal response (HTTP ${res.statusCode})',
+          usedBuiltInKeys: true,
+        );
+      }
       final geminiData = body['data'];
       if (geminiData is! Map<String, dynamic>) {
         throw const GeminiApiException(

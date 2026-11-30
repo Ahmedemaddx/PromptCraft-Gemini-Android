@@ -245,7 +245,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
         ),
       GeminiErrorKind.serverError => (
           message: s.t('err_server'),
-          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+          suggestion: null,
         ),
       GeminiErrorKind.safetyBlocked => (
           message: s.t('err_safety'),
@@ -253,9 +253,11 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
         ),
       _ => (
           message: usedCloudProxy
-              ? s.t('suggest_busy_body')
+              ? s.t('err_network_cloud', <String, Object?>{
+                  'reason': extractNetworkCauseHint(error, isArabic: s.isRtl),
+                })
               : extractGeminiErrorMessage(error),
-          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+          suggestion: null,
         ),
     };
   }
@@ -280,15 +282,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
     final cloud = ref.read(cloudServiceProvider);
 
     if (!usePersonal) {
-      final quota = ref.read(dailyQuotaProvider.notifier).refreshIfDayChanged();
-      if (quota.isExhausted) {
-        state = state.copyWith(
-          errorMessage: s.t('suggest_limit_title'),
-          suggestionReason: OwnKeySuggestionReason.appDailyLimitReached,
-          lastEventId: state.lastEventId + 1,
-        );
-        return false;
-      }
+      ref.read(dailyQuotaProvider.notifier).refreshIfDayChanged();
       if (!cloud.isConfigured) {
         state = state.copyWith(
           errorMessage: s.t('err_cloud_not_ready'),
@@ -442,6 +436,12 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
       return false;
     } catch (e) {
       if (!ref.mounted) return false;
+      if (e is GeminiApiException && e.serverQuota != null) {
+        await ref
+            .read(dailyQuotaProvider.notifier)
+            .syncFromServer(e.serverQuota!);
+        if (!ref.mounted) return false;
+      }
       final mapped = _mapApiFailure(e, s, usedCloudProxy: !usePersonal);
       state = state.copyWith(
         isRunning: false,

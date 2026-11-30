@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Enforce strict HTTPS everywhere while bundling modern ISRG (Let's Encrypt)
+         and Google Trust Services Root CAs so older 32-bit Android 7/8/9 devices
+         verify Cloudflare Workers & Google Gemini API TLS certificates cleanly. -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/cloud_roots" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

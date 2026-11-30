@@ -17,6 +17,7 @@ const MODEL_FALLBACK_CHAIN = [
   'gemini-3-flash-preview',
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-2.5-flash-lite',
 ];
 const MAX_PROXY_BODY_BYTES = 1350 * 1024; // ~1.35 MB (two 400KB base64 images + prompt JSON)
 
@@ -521,8 +522,11 @@ async function handleGeminiGenerate(request, env) {
   const start = secureRandomIndex(keys.length);
   const orderedKeys = [...keys.slice(start), ...keys.slice(0, start)];
 
-  let currentModel = sanitizeModel(body.model);
-  const triedModels = new Set([currentModel]);
+  const requestedModel = sanitizeModel(body.model);
+  const candidateModels = [
+    requestedModel,
+    ...MODEL_FALLBACK_CHAIN.filter((m) => m !== requestedModel),
+  ];
   const payload = body.payload;
   if (!payload || typeof payload !== 'object') {
     return json({ error_kind: 'bad_request', message: 'Missing Gemini payload.' }, 400);
@@ -531,19 +535,35 @@ async function handleGeminiGenerate(request, env) {
   let lastErrorKind = 'unknown';
   let lastStatus = 500;
   let lastMessage = 'Upstream generation failed.';
+  const invalidKeys = new Set();
+  let totalAttempts = 0;
+  const maxTotalAttempts = 12;
 
-  for (let idx = 0; idx < orderedKeys.length; idx++) {
-    const apiKey = orderedKeys[idx];
+  for (const currentModel of candidateModels) {
+    if (totalAttempts >= maxTotalAttempts) break;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const resp = await fetch(`${GEMINI_BASE}/models/${currentModel}:generateContent`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify(payload),
-      });
+    for (let idx = 0; idx < orderedKeys.length; idx++) {
+      if (totalAttempts >= maxTotalAttempts) break;
+      const apiKey = orderedKeys[idx];
+      if (invalidKeys.has(apiKey)) continue;
+
+      totalAttempts++;
+      let resp;
+      try {
+        resp = await fetch(`${GEMINI_BASE}/models/${currentModel}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(payload),
+        });
+      } catch (netErr) {
+        lastErrorKind = 'server_error';
+        lastStatus = 502;
+        lastMessage = netErr instanceof Error ? netErr.message : 'Upstream fetch failed';
+        continue;
+      }
 
       const text = await resp.text();
       if (resp.ok) {
@@ -589,26 +609,24 @@ async function handleGeminiGenerate(request, env) {
       const kind = classifyGeminiStatus(resp.status, text);
       lastErrorKind = kind;
       lastStatus = resp.status;
-      lastMessage = `Upstream status ${resp.status}`;
+      lastMessage = `Upstream status ${resp.status} (${currentModel})`;
 
       if (resp.status === 400) {
         return json({ error_kind: 'invalid_argument', message: text.slice(0, 400) }, 400);
       }
 
+      if (kind === 'invalid_key') {
+        invalidKeys.add(apiKey);
+        continue; // Try next key on this model
+      }
+
       if (kind === 'model_not_found' || kind === 'server_error') {
-        const nextModel = MODEL_FALLBACK_CHAIN.find((m) => !triedModels.has(m));
-        if (nextModel) {
-          currentModel = nextModel;
-          triedModels.add(nextModel);
-          continue;
-        }
+        break; // Move straight to next healthy model in fallback chain
       }
 
-      if (kind === 'api_daily_quota' || kind === 'api_rate_limit' || kind === 'invalid_key') {
-        break; // Silently move to the next key in the pool
+      if (kind === 'api_daily_quota' || kind === 'api_rate_limit') {
+        continue; // Try remaining keys on this model; if all hit 429, outer loop advances to next model!
       }
-
-      break;
     }
   }
 
@@ -857,11 +875,13 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
-      if (path === '/' && request.method === 'GET') {
+      if ((path === '/' || path === '/v1/health') && request.method === 'GET') {
         return json({
+          ok: true,
           service: 'Prompt Gemini Cloud API',
           status: 'ok',
           pacific_day: getPacificDayKey(),
+          server_time_utc: new Date().toISOString(),
         });
       }
 
