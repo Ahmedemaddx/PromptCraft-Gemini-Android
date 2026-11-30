@@ -659,7 +659,7 @@ async function handleGeminiModels(env) {
 
 // ===================== Admin Dashboard API =====================
 
-async function handleAdminStats(request, env) {
+async function handleAdminStats(request, env, ctx) {
   if (!(await checkAdminAuth(request, env))) {
     return json({ error: 'Unauthorized' }, 401);
   }
@@ -671,64 +671,135 @@ async function handleAdminStats(request, env) {
   const pacificDay = getPacificDayKey(now);
   const wauCutoff = new Date(now.getTime() - 7 * 86400 * 1000).toISOString();
   const mauCutoff = new Date(now.getTime() - 30 * 86400 * 1000).toISOString();
+  const dayStartCutoff = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
+  const repo = String(env.GITHUB_REPO || 'Ahmedemaddx/PromptCraft-Gemini-Android').trim();
 
-  const [totals, dauRow, wauRow, mauRow, countries, models, versions, dailySeries, cfg] =
-    await Promise.all([
-      env.DB.prepare(
-        `SELECT COUNT(*) AS total_devices,
-                COALESCE(SUM(total_extracts), 0) AS total_extracts,
-                COALESCE(SUM(total_fusions), 0) AS total_fusions,
-                COALESCE(SUM(uses_personal_key), 0) AS personal_key_users
-         FROM devices`
-      ).first(),
-      env.DB.prepare('SELECT COUNT(*) AS cnt FROM daily_device_activity WHERE pacific_day = ?')
-        .bind(pacificDay)
-        .first(),
-      env.DB.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE last_seen_at >= ?')
-        .bind(wauCutoff)
-        .first(),
-      env.DB.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE last_seen_at >= ?')
-        .bind(mauCutoff)
-        .first(),
-      env.DB.prepare(
-        'SELECT country, COUNT(*) AS cnt FROM devices GROUP BY country ORDER BY cnt DESC LIMIT 20'
-      ).all(),
-      env.DB.prepare(
-        "SELECT device_model, COUNT(*) AS cnt FROM devices WHERE device_model != '' GROUP BY device_model ORDER BY cnt DESC LIMIT 12"
-      ).all(),
-      env.DB.prepare(
-        "SELECT app_version, build_number, COUNT(*) AS cnt FROM devices WHERE app_version != '' GROUP BY app_version, build_number ORDER BY build_number DESC, cnt DESC LIMIT 10"
-      ).all(),
-      env.DB.prepare(
-        `SELECT pacific_day,
-                SUM(active_devices) AS active_devices,
-                SUM(extract_count) AS extract_count,
-                SUM(fusion_count) AS fusion_count
-         FROM daily_stats
-         GROUP BY pacific_day
-         ORDER BY pacific_day DESC
-         LIMIT 14`
-      ).all(),
-      loadAppConfig(env),
-    ]);
+  const [
+    totals,
+    dauRow,
+    wauRow,
+    mauRow,
+    newTodayRow,
+    todayStatsRow,
+    countries,
+    cities,
+    models,
+    versions,
+    abis,
+    androidSdks,
+    dailySeries,
+    recentDevices,
+    cfg,
+    ghRelease,
+  ] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS total_devices,
+              COALESCE(SUM(total_extracts), 0) AS total_extracts,
+              COALESCE(SUM(total_fusions), 0) AS total_fusions,
+              COALESCE(SUM(total_refines), 0) AS total_refines,
+              COALESCE(SUM(uses_personal_key), 0) AS personal_key_users
+       FROM devices`
+    ).first(),
+    env.DB.prepare('SELECT COUNT(*) AS cnt FROM daily_device_activity WHERE pacific_day = ?')
+      .bind(pacificDay)
+      .first(),
+    env.DB.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE last_seen_at >= ?')
+      .bind(wauCutoff)
+      .first(),
+    env.DB.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE last_seen_at >= ?')
+      .bind(mauCutoff)
+      .first(),
+    env.DB.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE first_seen_at >= ?')
+      .bind(dayStartCutoff)
+      .first(),
+    env.DB.prepare(
+      `SELECT COALESCE(SUM(extract_count), 0) AS today_extracts,
+              COALESCE(SUM(fusion_count), 0) AS today_fusions,
+              COALESCE(SUM(refine_count), 0) AS today_refines
+       FROM daily_stats WHERE pacific_day = ?`
+    )
+      .bind(pacificDay)
+      .first(),
+    env.DB.prepare(
+      'SELECT country, COUNT(*) AS cnt FROM devices GROUP BY country ORDER BY cnt DESC LIMIT 30'
+    ).all(),
+    env.DB.prepare(
+      "SELECT country, city, COUNT(*) AS cnt FROM devices WHERE city != '' GROUP BY country, city ORDER BY cnt DESC LIMIT 25"
+    ).all(),
+    env.DB.prepare(
+      "SELECT device_model, COUNT(*) AS cnt FROM devices WHERE device_model != '' GROUP BY device_model ORDER BY cnt DESC LIMIT 16"
+    ).all(),
+    env.DB.prepare(
+      "SELECT app_version, build_number, COUNT(*) AS cnt FROM devices WHERE app_version != '' GROUP BY app_version, build_number ORDER BY build_number DESC, cnt DESC LIMIT 12"
+    ).all(),
+    env.DB.prepare(
+      "SELECT abi, COUNT(*) AS cnt FROM devices WHERE abi != '' GROUP BY abi ORDER BY cnt DESC"
+    ).all(),
+    env.DB.prepare(
+      'SELECT android_sdk, COUNT(*) AS cnt FROM devices WHERE android_sdk > 0 GROUP BY android_sdk ORDER BY android_sdk DESC'
+    ).all(),
+    env.DB.prepare(
+      `SELECT pacific_day,
+              SUM(active_devices) AS active_devices,
+              SUM(extract_count) AS extract_count,
+              SUM(fusion_count) AS fusion_count,
+              SUM(refine_count) AS refine_count
+       FROM daily_stats
+       GROUP BY pacific_day
+       ORDER BY pacific_day DESC
+       LIMIT 14`
+    ).all(),
+    env.DB.prepare(
+      `SELECT device_id, first_seen_at, last_seen_at, country, city, device_model,
+              android_sdk, abi, app_version, build_number, app_lang, uses_personal_key,
+              total_extracts, total_fusions, total_refines
+       FROM devices
+       ORDER BY last_seen_at DESC
+       LIMIT 100`
+    ).all(),
+    loadAppConfig(env),
+    fetchLatestGithubRelease(repo, ctx),
+  ]);
 
   return json({
     pacific_day: pacificDay,
+    next_reset_utc: getNextPacificMidnightUtc(now).toISOString(),
+    server_time_utc: now.toISOString(),
     configured_keys_count: getConfiguredGeminiKeys(env).length,
     default_daily_limit: resolveDailyLimit(env, cfg),
     summary: {
       total_devices: Number(totals?.total_devices || 0),
       total_extracts: Number(totals?.total_extracts || 0),
       total_fusions: Number(totals?.total_fusions || 0),
+      total_refines: Number(totals?.total_refines || 0),
       personal_key_users: Number(totals?.personal_key_users || 0),
       dau: Number(dauRow?.cnt || 0),
       wau: Number(wauRow?.cnt || 0),
       mau: Number(mauRow?.cnt || 0),
+      new_last_24h: Number(newTodayRow?.cnt || 0),
+      today_extracts: Number(todayStatsRow?.today_extracts || 0),
+      today_fusions: Number(todayStatsRow?.today_fusions || 0),
+      today_refines: Number(todayStatsRow?.today_refines || 0),
     },
     countries: countries.results || [],
+    cities: cities.results || [],
     device_models: models.results || [],
     app_versions: versions.results || [],
+    abi_breakdown: abis.results || [],
+    android_versions: androidSdks.results || [],
     daily_series: dailySeries.results || [],
+    recent_devices: recentDevices.results || [],
+    live_release: ghRelease
+      ? {
+          tag_name: ghRelease.tag_name,
+          html_url: ghRelease.html_url,
+          assets: (ghRelease.assets || []).map((a) => ({
+            name: a.name,
+            size: a.size || 0,
+            url: a.browser_download_url,
+          })),
+        }
+      : null,
     config: cfg,
   });
 }
@@ -817,7 +888,7 @@ export default {
       }
 
       if (path === '/admin/api/stats' && request.method === 'GET') {
-        return await handleAdminStats(request, env);
+        return await handleAdminStats(request, env, ctx);
       }
 
       if (path === '/admin/api/config' && request.method === 'POST') {
