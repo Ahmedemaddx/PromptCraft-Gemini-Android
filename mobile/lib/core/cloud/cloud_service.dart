@@ -396,7 +396,8 @@ class CloudService {
       url: '$_workerBaseUrl/v1/gemini/models',
       receiveTimeout: const Duration(seconds: 15),
     );
-    final raw = res.isOk ? res.data?['models'] : null;
+    final data = res.data;
+    final raw = res.isOk && data != null ? data['models'] : null;
     if (raw is List<dynamic>) {
       final filtered = filterAndSortModels(raw.map((e) => e.toString()));
       if (filtered.isNotEmpty) return filtered;
