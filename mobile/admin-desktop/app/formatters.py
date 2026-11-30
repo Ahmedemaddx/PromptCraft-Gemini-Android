@@ -77,8 +77,12 @@ def country_flag(code: str) -> str:
 def format_country_ar(code: str) -> str:
     clean = (code or "XX").strip().upper()
     name = COUNTRY_NAMES_AR.get(clean, clean)
-    flag = country_flag(clean)
-    return f"{flag}  {name} ({clean})" if name != clean else f"{flag}  {clean}"
+    return f"{name} ({clean})" if name != clean else clean
+
+
+def format_country_name_only(code: str) -> str:
+    clean = (code or "XX").strip().upper()
+    return COUNTRY_NAMES_AR.get(clean, clean)
 
 
 def format_android_version(sdk: Any) -> str:

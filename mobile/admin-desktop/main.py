@@ -1,4 +1,4 @@
-"""Entry point for Prompt Gemini Desktop Admin Console (PyQt6)."""
+"""Entry point for Prompt Gemini Ultra-Modern Desktop Admin Console (PyQt6)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ from app.theme import DARK_QSS
 
 
 def main() -> int:
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     app = QApplication(sys.argv)
     app.setApplicationName("Prompt Gemini Admin")
     app.setOrganizationName("ByteAhmed")
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
     font = QFont("Segoe UI", 10)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     app.setFont(font)
     app.setStyleSheet(DARK_QSS)
 
