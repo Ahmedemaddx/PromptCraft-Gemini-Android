@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -13,6 +12,7 @@ import '../../core/media/native_bridge.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../shared/widgets/brand_icons.dart';
 import '../../shared/widgets/premium_widgets.dart';
+import '../../shared/widgets/studio_sheets.dart';
 import 'extract_controller.dart';
 
 class ExtractStudioScreen extends ConsumerStatefulWidget {
@@ -198,15 +198,14 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                               width: 38,
                               height: 38,
                               decoration: BoxDecoration(
-                                color: selected
-                                    ? p.brandBlue
-                                    : p.surfaceSoft,
+                                color: selected ? p.brandBlue : p.surfaceSoft,
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Icon(
                                 _modeIcon(m),
                                 size: 20,
-                                color: selected ? Colors.white : p.textSecondary,
+                                color:
+                                    selected ? Colors.white : p.textSecondary,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -263,14 +262,6 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
         PromptMode.forensicDetailed => Icons.biotech_rounded,
       };
 
-  IconData _platformIcon(TargetPlatformPreset plat) => switch (plat) {
-        TargetPlatformPreset.geminiApp => Icons.auto_awesome_rounded,
-        TargetPlatformPreset.midjourney => Icons.sailing_rounded,
-        TargetPlatformPreset.flux => Icons.bolt_rounded,
-        TargetPlatformPreset.imagen => Icons.camera_rounded,
-        TargetPlatformPreset.sdxl => Icons.layers_rounded,
-      };
-
   Future<void> _copyPrompt() async {
     final s = ref.read(appStringsProvider);
     final text = _promptCtrl.text.trim();
@@ -289,6 +280,19 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
     Future<void>.delayed(const Duration(milliseconds: 1800), () {
       if (mounted) setState(() => _justCopied = false);
     });
+  }
+
+  Future<void> _openInGemini() async {
+    final s = ref.read(appStringsProvider);
+    final text = _promptCtrl.text.trim();
+    if (ref.read(appSettingsProvider).hapticsEnabled) {
+      HapticFeedback.mediumImpact();
+    }
+    await NativeAndroidBridge.openGeminiWithPrompt(
+      text,
+      isArabic: s.isRtl,
+      isIdentityFusion: false,
+    );
   }
 
   void _openFullscreenPrompt(String text) {
@@ -350,7 +354,8 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
     final p = context.palette;
     final s = ref.watch(appStringsProvider);
     final settings = ref.watch(appSettingsProvider);
-    final keysState = ref.watch(apiKeysProvider);
+    final usingPersonal = ref.watch(usingPersonalKeyProvider);
+    final quota = ref.watch(dailyQuotaProvider);
     final studio = ref.watch(extractStudioProvider);
 
     // Sync controllers when prompt or custom instructions change programmatically
@@ -364,16 +369,23 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
       _customCtrl.text = studio.customInstructions;
     }
 
-    // Listen to generation events for crisp toasts & auto-scroll to output
+    // Listen to generation events for smart own-key suggestions, toasts & auto-scroll
     ref.listen<ExtractStudioState>(extractStudioProvider, (prev, next) {
       if (prev?.lastEventId != next.lastEventId) {
-        if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
-          final missingKey = next.errorMessage == s.t('err_key_missing');
+        if (next.suggestionReason != null) {
+          showOwnKeySuggestionSheet(
+            context,
+            s: s,
+            reason: next.suggestionReason!,
+            onAddOwnKey: () => context.go('/settings'),
+          );
+        } else if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
+          final isKeyErr = next.errorMessage == s.t('err_personal_key_invalid');
           showStudioSnack(
             context,
             next.errorMessage!,
             isError: true,
-            action: missingKey
+            action: isKeyErr
                 ? SnackBarAction(
                     label: s.t('go_settings'),
                     onPressed: () => context.go('/settings'),
@@ -391,7 +403,7 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
           if (_scrollCtrl.hasClients) {
             _scrollCtrl.animateTo(
               _scrollCtrl.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 450),
+              duration: const Duration(milliseconds: 380),
               curve: Curves.easeOutCubic,
             );
           }
@@ -416,14 +428,13 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
     return Scaffold(
       body: CustomScrollView(
         controller: _scrollCtrl,
-        physics: const BouncingScrollPhysics(),
         slivers: <Widget>[
-          // ===================== Flagship Glass Top App Bar =====================
+          // ===================== Clean Top App Bar =====================
           SliverAppBar(
             floating: true,
             snap: true,
-            toolbarHeight: 68,
-            backgroundColor: p.canvas.withValues(alpha: 0.92),
+            toolbarHeight: 66,
+            backgroundColor: p.canvas.withValues(alpha: 0.96),
             title: Row(
               children: <Widget>[
                 const AppLogoMark(size: 36),
@@ -433,7 +444,9 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        'PromptCraft',
+                        appName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w800,
                               height: 1.1,
@@ -442,6 +455,8 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                       const SizedBox(height: 2),
                       Text(
                         s.t('tab_extract_title'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11,
                           color: p.textSecondary,
@@ -454,30 +469,38 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
               ],
             ),
             actions: <Widget>[
+              // Quota / Personal Key Mode Pill
               StatusPill(
-                icon: Icons.bolt_rounded,
-                label: settings.model.replaceFirst('gemini-', ''),
-                color: p.primaryText,
-                backgroundColor: p.primarySoft,
-                borderColor: p.brandBlue.withValues(alpha: 0.35),
-                mono: true,
-                onTap: () => context.go('/settings'),
+                icon: usingPersonal
+                    ? Icons.vpn_key_rounded
+                    : Icons.auto_awesome_rounded,
+                label: usingPersonal
+                    ? s.t('quota_pill_personal')
+                    : s.t('quota_pill_free', <String, Object?>{
+                        'rem': quota.remaining,
+                        'total': quota.dailyLimit,
+                      }),
+                color: usingPersonal
+                    ? p.okText
+                    : (quota.isExhausted ? p.warnText : p.primaryText),
+                backgroundColor: usingPersonal
+                    ? p.okSoft
+                    : (quota.isExhausted ? p.warnSoft : p.primarySoft),
+                borderColor: usingPersonal
+                    ? p.okBorder.withValues(alpha: 0.65)
+                    : (quota.isExhausted
+                        ? p.warnBorder.withValues(alpha: 0.7)
+                        : p.brandBlue.withValues(alpha: 0.35)),
+                mono: !usingPersonal,
+                onTap: () => showQuotaStatusSheet(context, ref),
               ),
-              const SizedBox(width: 6),
-              StatusPill(
-                icon: Icons.key_rounded,
-                label: s.t('status_keys_pill', <String, Object?>{
-                  'working': keysState.availableCount,
-                  'total': keysState.totalCount,
-                }),
-                color: keysState.availableCount > 0 ? p.okText : p.dangerText,
-                backgroundColor:
-                    keysState.availableCount > 0 ? p.okSoft : p.dangerSoft,
-                borderColor: keysState.availableCount > 0
-                    ? p.okBorder.withValues(alpha: 0.6)
-                    : p.dangerBorder.withValues(alpha: 0.6),
-                mono: true,
-                onTap: () => context.go('/settings'),
+              IconButton(
+                tooltip: s.t('updates_btn'),
+                onPressed: () => showFollowUpdatesSheet(context, s, ref: ref),
+                icon: Badge(
+                  isLabelVisible: ref.watch(availableUpdateProvider) != null,
+                  child: const Icon(Icons.system_update_rounded, size: 20),
+                ),
               ),
               IconButton(
                 tooltip: settings.language == 'ar' ? 'English' : 'العربية',
@@ -485,85 +508,25 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                     ref.read(appSettingsProvider.notifier).toggleLanguage(),
                 icon: const Icon(Icons.translate_rounded, size: 20),
               ),
-              const SizedBox(width: 4),
             ],
           ),
 
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 118),
             sliver: SliverList(
               delegate: SliverChildListDelegate(<Widget>[
                 // ===================== 1. Smart Photo Canvas =====================
-                _buildImageCanvas(context, s, p, studio)
-                    .animate()
-                    .fadeIn(duration: 280.ms)
-                    .slideY(begin: 0.03, end: 0),
+                _buildImageCanvas(context, s, p, studio),
 
                 const SizedBox(height: 14),
 
-                // ===================== 2. Target Platform Chips =====================
+                // ===================== 2. Gemini Prompt Mode & Custom Edits =====================
                 StudioCard(
-                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+                  padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Icon(Icons.hub_rounded, size: 16, color: p.brandBlue),
-                          const SizedBox(width: 7),
-                          Text(
-                            s.t('platform_label'),
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              color: p.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 38,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: TargetPlatformPreset.values.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (_, idx) {
-                            final plat = TargetPlatformPreset.values[idx];
-                            final selected = plat == settings.platform;
-                            return ChoiceChip(
-                              selected: selected,
-                              showCheckmark: false,
-                              avatar: Icon(
-                                _platformIcon(plat),
-                                size: 15,
-                                color: selected ? Colors.white : p.textSecondary,
-                              ),
-                              label: Text(s.t('plat_${plat.id}')),
-                              selectedColor: p.brandBlue,
-                              labelStyle: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: selected ? Colors.white : p.textPrimary,
-                              ),
-                              side: BorderSide(
-                                color: selected ? p.brandBlue : p.border,
-                              ),
-                              onSelected: (_) {
-                                if (settings.hapticsEnabled) {
-                                  HapticFeedback.selectionClick();
-                                }
-                                ref
-                                    .read(appSettingsProvider.notifier)
-                                    .setPlatform(plat);
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Interactive Mode Selector Row
+                      // Interactive Mode Selector Row (Gemini-exclusive, no platform picker)
                       InkWell(
                         borderRadius: BorderRadius.circular(14),
                         onTap: _showModePickerSheet,
@@ -640,10 +603,12 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                         decoration: InputDecoration(
                           labelText: s.t('custom_edit_label'),
                           hintText: s.t('custom_edit_hint'),
-                          prefixIcon: const Icon(Icons.edit_note_rounded, size: 20),
+                          prefixIcon:
+                              const Icon(Icons.edit_note_rounded, size: 20),
                           suffixIcon: _customCtrl.text.isNotEmpty
                               ? IconButton(
-                                  icon: const Icon(Icons.close_rounded, size: 18),
+                                  icon:
+                                      const Icon(Icons.close_rounded, size: 18),
                                   onPressed: () {
                                     _customCtrl.clear();
                                     ref
@@ -674,9 +639,8 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                                 ),
                                 onPressed: () {
                                   final cur = _customCtrl.text.trim();
-                                  final next = cur.isEmpty
-                                      ? chipText
-                                      : '$cur، $chipText';
+                                  final next =
+                                      cur.isEmpty ? chipText : '$cur، $chipText';
                                   _customCtrl.text = next;
                                   ref
                                       .read(extractStudioProvider.notifier)
@@ -887,11 +851,70 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                           }).toList(),
                         ),
                       ),
+
+                      // Direct Auto-Fill Gemini Guidance Banner (when prompt is ready)
+                      if (studio.prompt.trim().isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: p.okSoft,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: p.okBorder.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 17,
+                                color: p.ok,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  s.t('gemini_auto_hint_extract'),
+                                  style: TextStyle(
+                                    fontSize: 11.8,
+                                    height: 1.4,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.okText,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
 
-                      // Output Action Buttons Row
+                      // Primary Open in Gemini + Copy + Share + Export Row
                       Row(
                         children: <Widget>[
+                          Expanded(
+                            flex: 3,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.ok,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: studio.prompt.trim().isEmpty
+                                  ? null
+                                  : _openInGemini,
+                              icon: const Icon(
+                                Icons.rocket_launch_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                s.t('open_gemini'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             flex: 2,
                             child: FilledButton.icon(
@@ -899,34 +922,17 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                                 backgroundColor:
                                     _justCopied ? p.ok : p.brandBlue,
                               ),
-                              onPressed:
-                                  studio.prompt.trim().isEmpty ? null : _copyPrompt,
+                              onPressed: studio.prompt.trim().isEmpty
+                                  ? null
+                                  : _copyPrompt,
                               icon: Icon(
                                 _justCopied
                                     ? Icons.check_rounded
                                     : Icons.copy_rounded,
-                                size: 18,
+                                size: 17,
                               ),
                               label: Text(
                                 _justCopied ? s.t('copied') : s.t('copy'),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.tonalIcon(
-                              onPressed: () async {
-                                if (studio.prompt.trim().isNotEmpty) {
-                                  await Clipboard.setData(
-                                    ClipboardData(text: studio.prompt.trim()),
-                                  );
-                                }
-                                await NativeAndroidBridge.openGeminiApp();
-                              },
-                              icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                              label: Text(
-                                s.t('open_gemini'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -950,7 +956,10 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                                 : () => NativeAndroidBridge.exportPromptAsTxt(
                                       studio.prompt,
                                     ),
-                            icon: const Icon(Icons.description_outlined, size: 19),
+                            icon: const Icon(
+                              Icons.description_outlined,
+                              size: 19,
+                            ),
                           ),
                         ],
                       ),
@@ -977,61 +986,73 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: <Widget>[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-              decoration: BoxDecoration(
-                color: p.surfaceElevated,
+            Material(
+              color: p.surfaceElevated,
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: p.brandBlue.withValues(alpha: 0.35),
-                  width: 1.3,
+                onTap: studio.isLoadingImage
+                    ? null
+                    : () => _pickImage(ImageSourceKind.gallery),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 22,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: p.brandBlue.withValues(alpha: 0.35),
+                      width: 1.3,
+                    ),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      Container(
+                        width: 54,
+                        height: 54,
+                        decoration: BoxDecoration(
+                          gradient: p.auroraGradient,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: studio.isLoadingImage
+                            ? const Padding(
+                                padding: EdgeInsets.all(15),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.add_photo_alternate_rounded,
+                                color: Colors.white,
+                                size: 28,
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        s.t('drop_title'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        s.t('drop_sub'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: p.textSecondary,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              child: Column(
-                children: <Widget>[
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      gradient: p.auroraGradient,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: studio.isLoadingImage
-                        ? const Padding(
-                            padding: EdgeInsets.all(15),
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.5,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(
-                            Icons.add_photo_alternate_rounded,
-                            color: Colors.white,
-                            size: 28,
-                          ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    s.t('drop_title'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w800,
-                      color: p.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    s.t('drop_sub'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: p.textSecondary,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
               ),
             ),
             const SizedBox(height: 12),
@@ -1082,7 +1103,7 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
               subtitle: img.dimensionsBadge,
             ),
             child: SizedBox(
-              height: 250,
+              height: 246,
               width: double.infinity,
               child: Stack(
                 fit: StackFit.expand,
@@ -1091,7 +1112,13 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                     borderRadius: BorderRadius.circular(16),
                     child: Container(
                       color: const Color(0xFF090D16),
-                      child: Image.memory(img.bytes, fit: BoxFit.contain),
+                      child: Image.memory(
+                        img.bytes,
+                        fit: BoxFit.contain,
+                        cacheWidth: 720,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.medium,
+                      ),
                     ),
                   ),
                   if (img.dimensionsBadge.isNotEmpty)
@@ -1104,7 +1131,7 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xCC0F172A),
+                          color: const Color(0xD90F172A),
                           borderRadius: BorderRadius.circular(9),
                           border: Border.all(
                             color: p.brandCyan.withValues(alpha: 0.55),
@@ -1113,7 +1140,7 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                         child: Text(
                           img.dimensionsBadge,
                           style: AppTheme.mono(
-                            fontSize: 11,
+                            fontSize: 10.5,
                             color: Colors.white,
                           ),
                         ),
@@ -1178,7 +1205,11 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                         ref.read(extractStudioProvider.notifier).clearAll();
                         showStudioSnack(context, s.t('status_cleared'));
                       },
-                icon: Icon(Icons.delete_outline_rounded, color: p.danger, size: 19),
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  color: p.danger,
+                  size: 19,
+                ),
               ),
             ],
           ),

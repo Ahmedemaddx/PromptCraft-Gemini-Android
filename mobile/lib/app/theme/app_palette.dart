@@ -94,7 +94,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     dangerSoft: Color(0xFF311015),
     dangerBorder: Color(0xFFDC2626),
     dangerText: Color(0xFFFCA5A5),
-    navGlass: Color(0xE6111827),
+    navGlass: Color(0xF5111827),
   );
 
   static const AppPalette light = AppPalette(
@@ -124,7 +124,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     dangerSoft: Color(0xFFFEF2F2),
     dangerBorder: Color(0xFFFCA5A5),
     dangerText: Color(0xFF991B1B),
-    navGlass: Color(0xEBFFFFFF),
+    navGlass: Color(0xF7FFFFFF),
   );
 
   @override

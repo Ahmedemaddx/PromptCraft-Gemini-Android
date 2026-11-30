@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  One-Click Production Release APK & Play Store AAB Builder for PromptCraft Gemini Mobile.
+  One-Click Production Release APK & Play Store AAB Builder for Prompt Gemini.
   Engineered by Eng. Ahmed Emad — ByteAhmed.
 #>
 
@@ -9,7 +9,7 @@ $MobileDir = Split-Path -Parent $PSScriptRoot
 $RootDir   = Split-Path -Parent $MobileDir
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "   PromptCraft Gemini Mobile v2.0 — Release APK Builder   " -ForegroundColor Cyan
+Write-Host "       Prompt Gemini v2.1 — Release APK Builder           " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
@@ -37,8 +37,8 @@ try {
     $Arm64Src = Join-Path $MobileDir "build\app\outputs\flutter-apk\app-arm64-v8a-release.apk"
     $UnivSrc  = Join-Path $MobileDir "build\app\outputs\flutter-apk\app-release.apk"
 
-    $Arm64Dst = Join-Path $RootDir "PromptCraft_Gemini_Mobile_v2.0_arm64.apk"
-    $UnivDst  = Join-Path $RootDir "PromptCraft_Gemini_Mobile_v2.0_universal.apk"
+    $Arm64Dst = Join-Path $RootDir "Prompt_Gemini_v2.1_arm64.apk"
+    $UnivDst  = Join-Path $RootDir "Prompt_Gemini_v2.1_universal.apk"
 
     if (Test-Path $Arm64Src) {
         Copy-Item $Arm64Src $Arm64Dst -Force

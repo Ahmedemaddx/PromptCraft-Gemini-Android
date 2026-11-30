@@ -15,6 +15,7 @@ android/app/profile/
 android/app/release/
 *.jks
 *.keystore
+*keystore_base64*
 
 # IDE
 .idea/

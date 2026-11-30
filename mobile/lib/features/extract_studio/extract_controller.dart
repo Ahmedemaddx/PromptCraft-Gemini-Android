@@ -1,4 +1,7 @@
 /// Riverpod 3 Controller for Tab 1 — Extract Prompt Studio.
+/// - Personal API Keys: direct private calls to Google Gemini REST API (unlimited app quota)
+/// - App Free Quota (4 images/day): secure Cloudflare Worker proxy where built-in keys
+///   live safely as server Secrets with silent rotation & Pacific midnight reset
 library;
 
 import 'package:dio/dio.dart';
@@ -7,8 +10,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/gemini/error_classifier.dart';
 import '../../core/gemini/gemini_api_client.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/media/media_service.dart';
+import '../../core/quota/daily_quota_manager.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../core/storage/history_database.dart';
 
@@ -25,6 +31,7 @@ class ExtractStudioState {
     this.statusStep = '',
     this.infoMessage,
     this.errorMessage,
+    this.suggestionReason,
     this.lastEventId = 0,
   });
 
@@ -38,6 +45,7 @@ class ExtractStudioState {
   final String statusStep;
   final String? infoMessage;
   final String? errorMessage;
+  final OwnKeySuggestionReason? suggestionReason;
   final int lastEventId;
 
   bool get isBusy => isGenerating || isRefining;
@@ -57,6 +65,8 @@ class ExtractStudioState {
     bool clearInfo = false,
     String? errorMessage,
     bool clearError = false,
+    OwnKeySuggestionReason? suggestionReason,
+    bool clearSuggestion = false,
     int? lastEventId,
   }) {
     return ExtractStudioState(
@@ -70,6 +80,9 @@ class ExtractStudioState {
       statusStep: statusStep ?? this.statusStep,
       infoMessage: clearInfo ? null : (infoMessage ?? this.infoMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      suggestionReason: clearSuggestion
+          ? null
+          : (suggestionReason ?? this.suggestionReason),
       lastEventId: lastEventId ?? this.lastEventId,
     );
   }
@@ -90,6 +103,7 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
     state = state.copyWith(
       image: image,
       clearError: true,
+      clearSuggestion: true,
       infoMessage: info,
       lastEventId: state.lastEventId + 1,
     );
@@ -131,6 +145,7 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
       prompt: entry.prompt,
       undoStack: const <String>[],
       clearError: true,
+      clearSuggestion: true,
     );
     Clipboard.setData(ClipboardData(text: entry.prompt));
   }
@@ -147,9 +162,63 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
         isRefining: false,
         statusStep: '',
         infoMessage: s.t('status_cancelled'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
     }
+  }
+
+  ({String message, OwnKeySuggestionReason? suggestion}) _mapApiFailure(
+    Object error,
+    AppStrings s, {
+    required bool usedCloudProxy,
+  }) {
+    final kind = classifyGeminiError(error);
+    return switch (kind) {
+      GeminiErrorKind.appDailyLimit => (
+          message: s.t('suggest_limit_title'),
+          suggestion: OwnKeySuggestionReason.appDailyLimitReached,
+        ),
+      GeminiErrorKind.dailyQuota => (
+          message: s.t('suggest_daily_title'),
+          suggestion: OwnKeySuggestionReason.apiDailyQuota,
+        ),
+      GeminiErrorKind.rateLimit => (
+          message: s.t('suggest_rate_title'),
+          suggestion: OwnKeySuggestionReason.apiRateLimit,
+        ),
+      GeminiErrorKind.cloudNotConfigured => (
+          message: s.t('err_cloud_not_ready'),
+          suggestion: OwnKeySuggestionReason.serviceBusy,
+        ),
+      GeminiErrorKind.invalidKey => usedCloudProxy
+          ? (
+              message: s.t('suggest_busy_title'),
+              suggestion: OwnKeySuggestionReason.serviceBusy,
+            )
+          : (
+              message: s.t('err_personal_key_invalid'),
+              suggestion: null,
+            ),
+      GeminiErrorKind.network => (
+          message: s.t('err_network'),
+          suggestion: null,
+        ),
+      GeminiErrorKind.serverError => (
+          message: s.t('err_server'),
+          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+        ),
+      GeminiErrorKind.safetyBlocked => (
+          message: s.t('err_safety'),
+          suggestion: null,
+        ),
+      _ => (
+          message: usedCloudProxy
+              ? s.t('suggest_busy_body')
+              : extractGeminiErrorMessage(error),
+          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+        ),
+    };
   }
 
   Future<bool> generate() async {
@@ -158,22 +227,37 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
     if (img == null) {
       state = state.copyWith(
         errorMessage: s.t('err_img_required'),
-        lastEventId: state.lastEventId + 1,
-      );
-      return false;
-    }
-
-    final keysState = ref.read(apiKeysProvider);
-    final orderedKeys = keysState.orderedForExecution();
-    if (orderedKeys.isEmpty) {
-      state = state.copyWith(
-        errorMessage: s.t('err_key_missing'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return false;
     }
 
     final settings = ref.read(appSettingsProvider);
+    final userKeysState = ref.read(apiKeysProvider);
+    final usePersonal = userKeysState.hasUserKeys && settings.usePersonalKeys;
+    final cloud = ref.read(cloudServiceProvider);
+
+    if (!usePersonal) {
+      final quota = ref.read(dailyQuotaProvider.notifier).refreshIfDayChanged();
+      if (quota.isExhausted) {
+        state = state.copyWith(
+          errorMessage: s.t('suggest_limit_title'),
+          suggestionReason: OwnKeySuggestionReason.appDailyLimitReached,
+          lastEventId: state.lastEventId + 1,
+        );
+        return false;
+      }
+      if (!cloud.isConfigured) {
+        state = state.copyWith(
+          errorMessage: s.t('err_cloud_not_ready'),
+          suggestionReason: OwnKeySuggestionReason.serviceBusy,
+          lastEventId: state.lastEventId + 1,
+        );
+        return false;
+      }
+    }
+
     _cancelToken?.cancel();
     final token = CancelToken();
     _cancelToken = token;
@@ -183,63 +267,101 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
       statusStep: s.t('optimizing_step'),
       clearError: true,
       clearInfo: true,
+      clearSuggestion: true,
     );
 
     try {
-      final optimized =
-          await ref.read(mediaServiceProvider).optimizeForApi(img, maxDim: 2048);
+      // Strictly guarantee <= 400 KB payload before sending to API
+      final optimized = await ref.read(mediaServiceProvider).optimizeForApi(
+            img,
+            maxDim: 1280,
+            maxBytes: maxApiImageBytes,
+          );
       if (token.isCancelled || !ref.mounted) return false;
 
       state = state.copyWith(
-        statusStep: s.t('analyzing_step', <String, Object?>{'model': settings.model}),
+        statusStep:
+            s.t('analyzing_step', <String, Object?>{'model': settings.model}),
       );
 
-      final result = await ref.read(geminiClientProvider).generatePromptFromImage(
-            apiKeys: orderedKeys,
-            modelName: settings.model,
-            optimizedBytes: optimized.bytes,
-            mimeType: optimized.mime,
-            origWidth: optimized.origWidth,
-            origHeight: optimized.origHeight,
-            mode: settings.mode,
-            platform: settings.platform,
-            customInstructions: state.customInstructions,
-            cancelToken: token,
-            onKeyRotated: (skippedIdx, nextIdx, reason) {
-              if (skippedIdx >= 0 && skippedIdx < orderedKeys.length) {
-                ref.read(apiKeysProvider.notifier).updateHealth(
-                      orderedKeys[skippedIdx],
-                      reason == 'quota' ? ApiKeyHealth.quota : ApiKeyHealth.invalid,
-                    );
-              }
-              if (ref.mounted) {
-                state = state.copyWith(
-                  statusStep: s.t('status_key_rotated', <String, Object?>{
-                    'skipped': skippedIdx + 1,
-                    'new': nextIdx + 1,
-                    'reason': reason,
-                  }),
-                );
-              }
-            },
-            onModelFallback: (oldM, newM) {
-              ref.read(appSettingsProvider.notifier).setModel(newM);
-              if (ref.mounted) {
-                state = state.copyWith(
-                  statusStep: s.t('status_model_fallback', <String, Object?>{
-                    'old': oldM,
-                    'new': newM,
-                  }),
-                );
-              }
-            },
-          );
+      late final PromptGenerationResult result;
+      if (usePersonal) {
+        final personalKeys = userKeysState.orderedForExecution();
+        result = await ref.read(geminiClientProvider).generatePromptFromImage(
+              apiKeys: personalKeys,
+              modelName: settings.model,
+              optimizedBytes: optimized.bytes,
+              mimeType: optimized.mime,
+              origWidth: optimized.origWidth,
+              origHeight: optimized.origHeight,
+              mode: settings.mode,
+              platform: TargetPlatformPreset.geminiApp,
+              customInstructions: state.customInstructions,
+              cancelToken: token,
+              onKeyRotated: (skippedIdx, nextIdx, reason) {
+                if (skippedIdx >= 0 && skippedIdx < personalKeys.length) {
+                  ref.read(apiKeysProvider.notifier).updateHealth(
+                        personalKeys[skippedIdx],
+                        reason == 'quota'
+                            ? ApiKeyHealth.quota
+                            : ApiKeyHealth.invalid,
+                      );
+                }
+                if (ref.mounted) {
+                  state = state.copyWith(
+                    statusStep: s.t('status_key_rotated', <String, Object?>{
+                      'skipped': skippedIdx + 1,
+                      'new': nextIdx + 1,
+                      'reason': reason,
+                    }),
+                  );
+                }
+              },
+              onModelFallback: (oldM, newM) {
+                ref.read(appSettingsProvider.notifier).setModel(newM);
+                if (ref.mounted) {
+                  state = state.copyWith(
+                    statusStep: s.t('status_model_fallback', <String, Object?>{
+                      'old': oldM,
+                      'new': newM,
+                    }),
+                  );
+                }
+              },
+            );
 
-      if (!ref.mounted) return false;
-      if (result.usedKeyIndex >= 0 && result.usedKeyIndex < orderedKeys.length) {
-        ref
-            .read(apiKeysProvider.notifier)
-            .updateHealth(orderedKeys[result.usedKeyIndex], ApiKeyHealth.working);
+        if (!ref.mounted) return false;
+        if (result.usedKeyIndex >= 0 &&
+            result.usedKeyIndex < personalKeys.length) {
+          ref
+              .read(apiKeysProvider.notifier)
+              .updateHealth(personalKeys[result.usedKeyIndex], ApiKeyHealth.working);
+        }
+        // Fire-and-forget anonymous usage count ping (no prompt/key ever sent)
+        cloud.sendTelemetry(event: 'extract', usesPersonalKey: true);
+      } else {
+        final deviceId = await cloud.getDeviceId();
+        result = await ref.read(geminiClientProvider).generatePromptViaCloud(
+              proxyBaseUrl: cloud.workerBaseUrl,
+              deviceId: deviceId,
+              modelName: settings.model,
+              optimizedBytes: optimized.bytes,
+              mimeType: optimized.mime,
+              origWidth: optimized.origWidth,
+              origHeight: optimized.origHeight,
+              mode: settings.mode,
+              customInstructions: state.customInstructions,
+              cancelToken: token,
+            );
+
+        if (!ref.mounted) return false;
+        if (result.serverQuota != null) {
+          await ref
+              .read(dailyQuotaProvider.notifier)
+              .syncFromServer(result.serverQuota!);
+        } else {
+          await ref.read(dailyQuotaProvider.notifier).consumeOne();
+        }
       }
 
       final previousPrompt = state.prompt.trim();
@@ -255,14 +377,13 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
         HapticFeedback.heavyImpact();
       }
 
-      // Persist asynchronously into SQLite History with thumbnail
       await ref.read(historyProvider.notifier).addEntry(
             prompt: result.finalPrompt,
             kind: 'extract',
             mode: settings.mode.id,
-            platform: settings.platform.id,
+            platform: TargetPlatformPreset.geminiApp.id,
             model: result.usedModel,
-            sourceImageBytes: img.bytes,
+            sourceImageBytes: optimized.bytes,
           );
 
       final chars = result.finalPrompt.length;
@@ -271,7 +392,9 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
           : result.finalPrompt.trim().split(RegExp(r'\s+')).length;
 
       final doneMsg = s.t(
-        settings.autoCopy ? 'status_prompt_ready_copied' : 'status_prompt_ready',
+        settings.autoCopy
+            ? 'status_prompt_ready_copied'
+            : 'status_prompt_ready',
         <String, Object?>{
           'chars': s.formatNumber(chars),
           'words': s.formatNumber(words),
@@ -282,8 +405,11 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
         isGenerating: false,
         statusStep: '',
         prompt: result.finalPrompt,
-        undoStack: nextUndo.length > 8 ? nextUndo.sublist(nextUndo.length - 8) : nextUndo,
+        undoStack: nextUndo.length > 8
+            ? nextUndo.sublist(nextUndo.length - 8)
+            : nextUndo,
         infoMessage: doneMsg,
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return true;
@@ -291,10 +417,13 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
       return false;
     } catch (e) {
       if (!ref.mounted) return false;
+      final mapped = _mapApiFailure(e, s, usedCloudProxy: !usePersonal);
       state = state.copyWith(
         isGenerating: false,
         statusStep: '',
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: mapped.message,
+        suggestionReason: mapped.suggestion,
+        clearSuggestion: mapped.suggestion == null,
         lastEventId: state.lastEventId + 1,
       );
       return false;
@@ -309,21 +438,26 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
     if (current.isEmpty) {
       state = state.copyWith(
         errorMessage: s.t('err_no_prompt'),
-        lastEventId: state.lastEventId + 1,
-      );
-      return false;
-    }
-
-    final orderedKeys = ref.read(apiKeysProvider).orderedForExecution();
-    if (orderedKeys.isEmpty) {
-      state = state.copyWith(
-        errorMessage: s.t('err_key_missing'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return false;
     }
 
     final settings = ref.read(appSettingsProvider);
+    final userKeysState = ref.read(apiKeysProvider);
+    final usePersonal = userKeysState.hasUserKeys && settings.usePersonalKeys;
+    final cloud = ref.read(cloudServiceProvider);
+
+    if (!usePersonal && !cloud.isConfigured) {
+      state = state.copyWith(
+        errorMessage: s.t('err_cloud_not_ready'),
+        suggestionReason: OwnKeySuggestionReason.serviceBusy,
+        lastEventId: state.lastEventId + 1,
+      );
+      return false;
+    }
+
     _cancelToken?.cancel();
     final token = CancelToken();
     _cancelToken = token;
@@ -333,30 +467,48 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
       statusStep: s.t('refine_working'),
       clearError: true,
       clearInfo: true,
+      clearSuggestion: true,
     );
 
     try {
-      final res = await ref.read(geminiClientProvider).refinePrompt(
-            apiKeys: orderedKeys,
-            modelName: settings.model,
-            action: action,
-            currentPrompt: current,
-            cancelToken: token,
-            onKeyRotated: (skippedIdx, nextIdx, reason) {
-              if (skippedIdx >= 0 && skippedIdx < orderedKeys.length) {
-                ref.read(apiKeysProvider.notifier).updateHealth(
-                      orderedKeys[skippedIdx],
-                      reason == 'quota' ? ApiKeyHealth.quota : ApiKeyHealth.invalid,
-                    );
-              }
-            },
-          );
-
-      if (!ref.mounted) return false;
-      if (res.usedKeyIndex >= 0 && res.usedKeyIndex < orderedKeys.length) {
-        ref
-            .read(apiKeysProvider.notifier)
-            .updateHealth(orderedKeys[res.usedKeyIndex], ApiKeyHealth.working);
+      late final RefinePromptResult res;
+      if (usePersonal) {
+        final personalKeys = userKeysState.orderedForExecution();
+        res = await ref.read(geminiClientProvider).refinePrompt(
+              apiKeys: personalKeys,
+              modelName: settings.model,
+              action: action,
+              currentPrompt: current,
+              cancelToken: token,
+              onKeyRotated: (skippedIdx, nextIdx, reason) {
+                if (skippedIdx >= 0 && skippedIdx < personalKeys.length) {
+                  ref.read(apiKeysProvider.notifier).updateHealth(
+                        personalKeys[skippedIdx],
+                        reason == 'quota'
+                            ? ApiKeyHealth.quota
+                            : ApiKeyHealth.invalid,
+                      );
+                }
+              },
+            );
+        if (!ref.mounted) return false;
+        if (res.usedKeyIndex >= 0 && res.usedKeyIndex < personalKeys.length) {
+          ref
+              .read(apiKeysProvider.notifier)
+              .updateHealth(personalKeys[res.usedKeyIndex], ApiKeyHealth.working);
+        }
+        cloud.sendTelemetry(event: 'refine', usesPersonalKey: true);
+      } else {
+        final deviceId = await cloud.getDeviceId();
+        res = await ref.read(geminiClientProvider).refinePromptViaCloud(
+              proxyBaseUrl: cloud.workerBaseUrl,
+              deviceId: deviceId,
+              modelName: settings.model,
+              action: action,
+              currentPrompt: current,
+              cancelToken: token,
+            );
+        if (!ref.mounted) return false;
       }
 
       final nextUndo = <String>[...state.undoStack, current];
@@ -371,8 +523,11 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
         isRefining: false,
         statusStep: '',
         prompt: res.refinedText,
-        undoStack: nextUndo.length > 8 ? nextUndo.sublist(nextUndo.length - 8) : nextUndo,
+        undoStack: nextUndo.length > 8
+            ? nextUndo.sublist(nextUndo.length - 8)
+            : nextUndo,
         infoMessage: s.t('refine_done'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return true;
@@ -380,10 +535,13 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
       return false;
     } catch (e) {
       if (!ref.mounted) return false;
+      final mapped = _mapApiFailure(e, s, usedCloudProxy: !usePersonal);
       state = state.copyWith(
         isRefining: false,
         statusStep: '',
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: mapped.message,
+        suggestionReason: mapped.suggestion,
+        clearSuggestion: mapped.suggestion == null,
         lastEventId: state.lastEventId + 1,
       );
       return false;

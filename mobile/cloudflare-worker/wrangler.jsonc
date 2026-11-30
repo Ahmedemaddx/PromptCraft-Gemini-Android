@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "prompt-gemini-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-30",
+
+  // Structured logs and traces enabled per Cloudflare Workers production best practices
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+
+  // Public non-sensitive runtime variables (overrideable live from /admin dashboard)
+  // Secrets GEMINI_API_KEYS and ADMIN_PASSWORD are stored ONLY as encrypted Cloudflare Secrets.
+  "vars": {
+    "DAILY_FREE_LIMIT": "4",
+    "GITHUB_REPO": "Ahmedemaddx/PromptCraft-Gemini-Android",
+    "FORCE_UPDATE": "false"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "prompt-gemini-db",
+      "database_id": "52c1d7c2-b98e-42d8-8ebf-00432952b177"
+    }
+  ]
+}

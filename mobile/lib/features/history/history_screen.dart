@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as path_util;
 
 import '../../app/theme/app_palette.dart';
 import '../../app/theme/app_theme.dart';
@@ -116,6 +117,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     final p = context.palette;
     final s = ref.watch(appStringsProvider);
     final allItems = ref.watch(historyProvider);
+    final thumbsDir = ref.watch(historyThumbsDirProvider).value;
     final haptics =
         ref.watch(appSettingsProvider.select((st) => st.hapticsEnabled));
 
@@ -125,9 +127,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       if (_filter == _HistoryFilter.extract && item.isFusion) return false;
       if (_filter == _HistoryFilter.fusion && !item.isFusion) return false;
       if (q.isNotEmpty) {
-        final hay =
-            '${item.prompt} ${item.model} ${item.platform} ${item.mode}'
-                .toLowerCase();
+        final hay = '${item.prompt} ${item.model} ${item.mode}'.toLowerCase();
         if (!hay.contains(q)) return false;
       }
       return true;
@@ -135,13 +135,12 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
 
     return Scaffold(
       body: CustomScrollView(
-        physics: const BouncingScrollPhysics(),
         slivers: <Widget>[
           SliverAppBar(
             floating: true,
             snap: true,
-            toolbarHeight: 68,
-            backgroundColor: p.canvas.withValues(alpha: 0.92),
+            toolbarHeight: 66,
+            backgroundColor: p.canvas.withValues(alpha: 0.96),
             title: Row(
               children: <Widget>[
                 const AppLogoMark(size: 36),
@@ -326,12 +325,17 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
             )
           else
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 118),
               sliver: SliverList.separated(
                 itemCount: filtered.length,
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (context, idx) {
                   final entry = filtered[idx];
+                  final thumbPath = (thumbsDir != null &&
+                          entry.thumbName.isNotEmpty)
+                      ? path_util.join(thumbsDir, entry.thumbName)
+                      : null;
+
                   return Dismissible(
                     key: ValueKey<String>(entry.id),
                     direction: DismissDirection.endToStart,
@@ -366,6 +370,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                     },
                     child: _HistoryCard(
                       entry: entry,
+                      thumbPath: thumbPath,
                       strings: s,
                       timeAgo: _relativeTime(s, entry.createdAtMs),
                       onTap: () => _restoreItem(entry),
@@ -399,9 +404,10 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   }
 }
 
-class _HistoryCard extends ConsumerWidget {
+class _HistoryCard extends StatelessWidget {
   const _HistoryCard({
     required this.entry,
+    required this.thumbPath,
     required this.strings,
     required this.timeAgo,
     required this.onTap,
@@ -410,6 +416,7 @@ class _HistoryCard extends ConsumerWidget {
   });
 
   final HistoryEntry entry;
+  final String? thumbPath;
   final AppStrings strings;
   final String timeAgo;
   final VoidCallback onTap;
@@ -417,11 +424,11 @@ class _HistoryCard extends ConsumerWidget {
   final VoidCallback onToggleFav;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final p = context.palette;
     final tagLabel = entry.isFusion
         ? strings.t('history_fusion_tag')
-        : strings.t('plat_${entry.platform}');
+        : strings.t('history_extract_tag');
     final tagColor = entry.isFusion ? p.brandViolet : p.brandBlue;
 
     return Material(
@@ -439,30 +446,34 @@ class _HistoryCard extends ConsumerWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              // Thumbnail
-              FutureBuilder<File?>(
-                future: ref
-                    .read(historyDatabaseProvider)
-                    .resolveThumbFile(entry.thumbName),
-                builder: (context, snap) {
-                  final file = snap.data;
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: Container(
-                      width: 72,
-                      height: 84,
-                      color: p.surfaceElevated,
-                      child: file != null
-                          ? Image.file(file, fit: BoxFit.cover)
-                          : Icon(
-                              entry.isFusion
-                                  ? Icons.face_retouching_natural_rounded
-                                  : Icons.image_outlined,
-                              color: p.textMuted,
-                            ),
-                    ),
-                  );
-                },
+              // Lightweight synchronous cached Thumbnail
+              ClipRRect(
+                borderRadius: BorderRadius.circular(13),
+                child: Container(
+                  width: 72,
+                  height: 84,
+                  color: p.surfaceElevated,
+                  child: thumbPath != null
+                      ? Image.file(
+                          File(thumbPath!),
+                          fit: BoxFit.cover,
+                          cacheWidth: 216,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          errorBuilder: (_, __, ___) => Icon(
+                            entry.isFusion
+                                ? Icons.face_retouching_natural_rounded
+                                : Icons.image_outlined,
+                            color: p.textMuted,
+                          ),
+                        )
+                      : Icon(
+                          entry.isFusion
+                              ? Icons.face_retouching_natural_rounded
+                              : Icons.image_outlined,
+                          color: p.textMuted,
+                        ),
+                ),
               ),
               const SizedBox(width: 11),
               Expanded(

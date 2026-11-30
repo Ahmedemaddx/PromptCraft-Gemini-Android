@@ -1,5 +1,10 @@
-/// Direct Google Gemini REST API (v1beta) Client with Multi-Key Auto-Failover,
-/// Live Model Fallback Chain, Real CancelToken Support, and Isolate Base64 Encoding.
+/// Direct Google Gemini REST API (v1beta) Client for Personal API Keys +
+/// Secure Cloudflare Worker Cloud Proxy Mode for App Free Quota (4 images/day).
+///
+/// - Personal API keys ALWAYS connect directly to `generativelanguage.googleapis.com`
+///   via `x-goog-api-key` header (never touching Cloudflare).
+/// - Free App Quota requests connect to Cloudflare Worker where the built-in keys
+///   live safely as server Secrets with silent auto-rotation and Pacific daily limits.
 library;
 
 import 'dart:convert';
@@ -8,11 +13,16 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../cloud/cloud_service.dart';
 import '../constants/app_constants.dart';
 import '../prompt_engine/prompt_engine.dart';
 import 'error_classifier.dart';
 
-typedef KeyRotatedCallback = void Function(int skippedIdx, int nextIdx, String reason);
+typedef KeyRotatedCallback = void Function(
+  int skippedIdx,
+  int nextIdx,
+  String reason,
+);
 typedef ModelFallbackCallback = void Function(String oldModel, String newModel);
 
 class PromptGenerationResult {
@@ -23,6 +33,7 @@ class PromptGenerationResult {
     required this.usedModel,
     required this.origWidth,
     required this.origHeight,
+    this.serverQuota,
   });
 
   final String rawText;
@@ -31,6 +42,7 @@ class PromptGenerationResult {
   final String usedModel;
   final int origWidth;
   final int origHeight;
+  final CloudQuotaSnapshot? serverQuota;
 }
 
 class IdentityFusionResult {
@@ -39,12 +51,14 @@ class IdentityFusionResult {
     required this.identityLockNotes,
     required this.usedKeyIndex,
     required this.visionModel,
+    this.serverQuota,
   });
 
   final String finalPrompt;
   final String identityLockNotes;
   final int usedKeyIndex;
   final String visionModel;
+  final CloudQuotaSnapshot? serverQuota;
 }
 
 class RefinePromptResult {
@@ -52,11 +66,13 @@ class RefinePromptResult {
     required this.refinedText,
     required this.usedKeyIndex,
     required this.usedModel,
+    this.serverQuota,
   });
 
   final String refinedText;
   final int usedKeyIndex;
   final String usedModel;
+  final CloudQuotaSnapshot? serverQuota;
 }
 
 class KeyTestResult {
@@ -84,7 +100,7 @@ class GeminiApiClient {
               BaseOptions(
                 baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
                 connectTimeout: const Duration(seconds: 20),
-                receiveTimeout: const Duration(seconds: 50),
+                receiveTimeout: const Duration(seconds: 55),
                 sendTimeout: const Duration(seconds: 45),
                 headers: const <String, Object>{
                   'Content-Type': 'application/json',
@@ -179,10 +195,8 @@ class GeminiApiClient {
 
     return (
       text: null,
-      error: 'The model returned an empty response.\n\n'
-          'Finish Reason: $finishReason\n'
-          'Block Reason: $blockReason\n\n'
-          'This can happen if the image was blocked by safety filters or the output limit was reached.',
+      error: 'The model returned an empty response. '
+          'Finish Reason: $finishReason · Block Reason: $blockReason',
     );
   }
 
@@ -195,15 +209,460 @@ class GeminiApiClient {
   }) async {
     final resp = await _dio.post<Map<String, dynamic>>(
       '/models/$model:generateContent',
-      queryParameters: <String, Object>{'key': apiKey.trim()},
       data: payload,
       cancelToken: cancelToken,
-      options: Options(receiveTimeout: timeout, sendTimeout: timeout),
+      options: Options(
+        receiveTimeout: timeout,
+        sendTimeout: timeout,
+        headers: <String, Object>{
+          'x-goog-api-key': apiKey.trim(),
+        },
+      ),
     );
     return resp.data ?? <String, dynamic>{};
   }
 
-  // ===================== Tab 1: Extract Prompt from Image =====================
+  /// Calls the Cloudflare Worker proxy (`POST /v1/gemini/generate`) cleanly,
+  /// returning the Gemini JSON response, actual model used, and synced quota snapshot.
+  Future<({Map<String, dynamic> data, String usedModel, CloudQuotaSnapshot? quota})>
+      _postViaCloudProxy({
+    required String proxyBaseUrl,
+    required String deviceId,
+    required String model,
+    required String action,
+    required Map<String, Object?> payload,
+    CancelToken? cancelToken,
+  }) async {
+    final cleanBase = proxyBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (!cleanBase.startsWith('http://') && !cleanBase.startsWith('https://')) {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.cloudNotConfigured,
+        technicalDetail: 'Cloudflare Worker URL is not configured.',
+        usedBuiltInKeys: true,
+      );
+    }
+
+    try {
+      final resp = await _dio.post<Map<String, dynamic>>(
+        '$cleanBase/v1/gemini/generate',
+        data: <String, Object?>{
+          'device_id': deviceId,
+          'model': model,
+          'action': action,
+          'payload': payload,
+        },
+        cancelToken: cancelToken,
+        options: Options(
+          receiveTimeout: const Duration(seconds: 55),
+          sendTimeout: const Duration(seconds: 45),
+          headers: <String, Object>{
+            'X-Device-Id': deviceId,
+            'X-App-Version': appVersion,
+            'X-Build-Number': '$appBuildNumber',
+          },
+        ),
+      );
+
+      final body = resp.data ?? <String, dynamic>{};
+      final geminiData = body['data'];
+      if (geminiData is! Map<String, dynamic>) {
+        throw const GeminiApiException(
+          kind: GeminiErrorKind.serverError,
+          technicalDetail: 'Invalid cloud proxy response.',
+          usedBuiltInKeys: true,
+        );
+      }
+
+      return (
+        data: geminiData,
+        usedModel: body['used_model']?.toString() ?? model,
+        quota: CloudQuotaSnapshot.tryParse(body['quota']),
+      );
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        throw const GeminiCancelledException();
+      }
+      final respBody = e.response?.data;
+      if (respBody is Map<String, dynamic>) {
+        final errKind = respBody['error_kind']?.toString() ?? '';
+        final msg = respBody['message']?.toString() ?? extractGeminiErrorMessage(e);
+        if (errKind == 'invalid_argument') {
+          // Propagate raw DioException so caller retries plain JSON without responseSchema
+          rethrow;
+        }
+        final mappedKind = switch (errKind) {
+          'app_daily_limit' => GeminiErrorKind.appDailyLimit,
+          'api_daily_quota' => GeminiErrorKind.dailyQuota,
+          'api_rate_limit' => GeminiErrorKind.rateLimit,
+          'model_not_found' => GeminiErrorKind.modelUnavailable,
+          'service_unavailable' => GeminiErrorKind.serverError,
+          'server_error' => GeminiErrorKind.serverError,
+          _ => classifyGeminiError(e),
+        };
+        throw GeminiApiException(
+          kind: mappedKind,
+          technicalDetail: msg,
+          usedBuiltInKeys: true,
+        );
+      }
+      throw GeminiApiException(
+        kind: classifyGeminiError(e),
+        technicalDetail: extractGeminiErrorMessage(e),
+        usedBuiltInKeys: true,
+      );
+    }
+  }
+
+  GeminiApiException _buildTypedException(
+    Object error, {
+    required bool silentBuiltInMode,
+    required int keyIdx,
+    required String model,
+  }) {
+    final kind = classifyGeminiError(error);
+    final raw = extractGeminiErrorMessage(error);
+    if (silentBuiltInMode) {
+      return GeminiApiException(
+        kind: kind,
+        technicalDetail: raw,
+        usedBuiltInKeys: true,
+      );
+    }
+    final detail = switch (kind) {
+      GeminiErrorKind.dailyQuota =>
+        'API key #${keyIdx + 1} daily quota exhausted ($model).\n$raw',
+      GeminiErrorKind.rateLimit =>
+        'API key #${keyIdx + 1} rate limit / too many requests ($model).\n$raw',
+      GeminiErrorKind.invalidKey =>
+        'API key #${keyIdx + 1} is invalid or unauthorized.\n$raw',
+      _ => 'Error (Key #${keyIdx + 1} | Model: $model):\n$raw',
+    };
+    return GeminiApiException(
+      kind: kind,
+      technicalDetail: detail,
+      usedBuiltInKeys: false,
+    );
+  }
+
+  // ===================== Tab 1: Extract Prompt (Cloudflare Proxy Mode) =====================
+
+  Future<PromptGenerationResult> generatePromptViaCloud({
+    required String proxyBaseUrl,
+    required String deviceId,
+    required String modelName,
+    required Uint8List optimizedBytes,
+    required String mimeType,
+    required int origWidth,
+    required int origHeight,
+    required PromptMode mode,
+    String customInstructions = '',
+    CancelToken? cancelToken,
+  }) async {
+    final b64 = await Isolate.run(() => base64Encode(optimizedBytes));
+    if (cancelToken?.isCancelled == true) throw const GeminiCancelledException();
+
+    final built = buildSystemInstruction(
+      mode: mode,
+      customInstructions: customInstructions,
+      imgWidth: origWidth,
+      imgHeight: origHeight,
+    );
+
+    final currentModel =
+        modelName.replaceFirst('models/', '').trim().isEmpty
+            ? defaultModel
+            : modelName.replaceFirst('models/', '').trim();
+
+    final payloadWithSchema = <String, Object?>{
+      'systemInstruction': <String, Object>{
+        'parts': <Map<String, String>>[
+          <String, String>{'text': built.systemPrompt},
+        ],
+      },
+      'contents': <Map<String, Object>>[
+        <String, Object>{
+          'role': 'user',
+          'parts': <Map<String, Object>>[
+            const <String, Object>{
+              'text':
+                  'Analyze the attached image carefully and return the requested JSON object.',
+            },
+            <String, Object>{
+              'inlineData': <String, String>{
+                'mimeType': mimeType,
+                'data': b64,
+              },
+            },
+          ],
+        },
+      ],
+      'generationConfig': <String, Object>{
+        'temperature': built.temperature,
+        'topP': 0.95,
+        'maxOutputTokens': 8192,
+        'responseMimeType': 'application/json',
+        'responseSchema': _promptResultSchema,
+      },
+      'safetySettings': _permissiveSafetySettings,
+    };
+
+    ({Map<String, dynamic> data, String usedModel, CloudQuotaSnapshot? quota}) res;
+    try {
+      res = await _postViaCloudProxy(
+        proxyBaseUrl: proxyBaseUrl,
+        deviceId: deviceId,
+        model: currentModel,
+        action: 'extract',
+        payload: payloadWithSchema,
+        cancelToken: cancelToken,
+      );
+    } on DioException catch (schemaErr) {
+      if (CancelToken.isCancel(schemaErr)) {
+        throw const GeminiCancelledException();
+      }
+      final payloadPlain = <String, Object?>{
+        ...payloadWithSchema,
+        'generationConfig': <String, Object>{
+          'temperature': built.temperature,
+          'topP': 0.95,
+          'maxOutputTokens': 8192,
+          'responseMimeType': 'application/json',
+        },
+      };
+      res = await _postViaCloudProxy(
+        proxyBaseUrl: proxyBaseUrl,
+        deviceId: deviceId,
+        model: currentModel,
+        action: 'extract',
+        payload: payloadPlain,
+        cancelToken: cancelToken,
+      );
+    }
+
+    if (cancelToken?.isCancelled == true) throw const GeminiCancelledException();
+    final extracted = _extractResponseText(res.data);
+    if (extracted.text == null) {
+      throw GeminiApiException(
+        kind: GeminiErrorKind.safetyBlocked,
+        technicalDetail: extracted.error,
+        usedBuiltInKeys: true,
+      );
+    }
+
+    final finalPrompt = postprocessGeneration(
+      rawText: extracted.text!,
+      mode: mode,
+      imgWidth: origWidth,
+      imgHeight: origHeight,
+    );
+    return PromptGenerationResult(
+      rawText: extracted.text!,
+      finalPrompt: finalPrompt,
+      usedKeyIndex: -1,
+      usedModel: res.usedModel,
+      origWidth: origWidth,
+      origHeight: origHeight,
+      serverQuota: res.quota,
+    );
+  }
+
+  // ===================== Tab 2: Identity Fusion (Cloudflare Proxy Mode) =====================
+
+  Future<IdentityFusionResult> generateIdentityFusionViaCloud({
+    required String proxyBaseUrl,
+    required String deviceId,
+    required String visionModel,
+    required Uint8List userOptBytes,
+    required String userMime,
+    required Uint8List targetOptBytes,
+    required String targetMime,
+    required int targetOrigWidth,
+    required int targetOrigHeight,
+    required IdentityTransferMode transferMode,
+    String extraInstructions = '',
+    CancelToken? cancelToken,
+  }) async {
+    final encoded = await Isolate.run(
+      () => (
+        userB64: base64Encode(userOptBytes),
+        targetB64: base64Encode(targetOptBytes),
+      ),
+    );
+    if (cancelToken?.isCancelled == true) throw const GeminiCancelledException();
+
+    final sysPrompt = buildIdentitySwapAnalysisPrompt(
+      transferMode: transferMode,
+      extraInstructions: extraInstructions,
+      targetW: targetOrigWidth,
+      targetH: targetOrigHeight,
+    );
+
+    final currentModel =
+        visionModel.replaceFirst('models/', '').trim().isEmpty
+            ? defaultModel
+            : visionModel.replaceFirst('models/', '').trim();
+
+    final payloadHighRes = <String, Object?>{
+      'systemInstruction': <String, Object>{
+        'parts': <Map<String, String>>[
+          <String, String>{'text': sysPrompt},
+        ],
+      },
+      'contents': <Map<String, Object>>[
+        <String, Object>{
+          'role': 'user',
+          'parts': <Map<String, Object>>[
+            const <String, Object>{
+              'text':
+                  'IMAGE 1 — IDENTITY REFERENCE PHOTO (THE USER — INSPECT THE FACE AT MAXIMUM DETAIL AND LOCK 100% OF EVERY CONCRETE ANATOMICAL FACIAL LANDMARK, HAIR, SKIN TONE & CLEAN-SHAVEN/FACIAL-HAIR STATE):',
+            },
+            <String, Object>{
+              'inlineData': <String, String>{
+                'mimeType': userMime,
+                'data': encoded.userB64,
+              },
+            },
+            const <String, Object>{
+              'text':
+                  "IMAGE 2 — TARGET BASE PHOTO TO EDIT IN-PLACE (KEEP THIS SCENE, BODY, POSE & OUTFIT INTACT AND PURGE 100% OF THIS PERSON'S HEAD, FACE, JAW, BEARD, HAIR & SUNGLASSES):",
+            },
+            <String, Object>{
+              'inlineData': <String, String>{
+                'mimeType': targetMime,
+                'data': encoded.targetB64,
+              },
+            },
+            const <String, Object>{
+              'text':
+                  'Analyze both photos with forensic precision and return the strict JSON object containing the 3-paragraph in-place Gemini App identity-lock prompt.',
+            },
+          ],
+        },
+      ],
+      'generationConfig': <String, Object>{
+        'temperature': 0.1,
+        'topP': 0.95,
+        'maxOutputTokens': 8192,
+        'responseMimeType': 'application/json',
+        'responseSchema': _identitySwapSchema,
+        'mediaResolution': 'MEDIA_RESOLUTION_HIGH',
+      },
+      'safetySettings': _permissiveSafetySettings,
+    };
+
+    ({Map<String, dynamic> data, String usedModel, CloudQuotaSnapshot? quota}) res;
+    try {
+      res = await _postViaCloudProxy(
+        proxyBaseUrl: proxyBaseUrl,
+        deviceId: deviceId,
+        model: currentModel,
+        action: 'fusion',
+        payload: payloadHighRes,
+        cancelToken: cancelToken,
+      );
+    } on DioException catch (schemaErr) {
+      if (CancelToken.isCancel(schemaErr)) {
+        throw const GeminiCancelledException();
+      }
+      final payloadPlain = <String, Object?>{
+        ...payloadHighRes,
+        'generationConfig': <String, Object>{
+          'temperature': 0.1,
+          'topP': 0.95,
+          'maxOutputTokens': 8192,
+          'responseMimeType': 'application/json',
+        },
+      };
+      res = await _postViaCloudProxy(
+        proxyBaseUrl: proxyBaseUrl,
+        deviceId: deviceId,
+        model: currentModel,
+        action: 'fusion',
+        payload: payloadPlain,
+        cancelToken: cancelToken,
+      );
+    }
+
+    if (cancelToken?.isCancelled == true) throw const GeminiCancelledException();
+    final extracted = _extractResponseText(res.data);
+    if (extracted.text == null) {
+      throw GeminiApiException(
+        kind: GeminiErrorKind.safetyBlocked,
+        technicalDetail: extracted.error,
+        usedBuiltInKeys: true,
+      );
+    }
+
+    final parsed = extractJson(extracted.text!) ?? <String, dynamic>{};
+    final notes = (parsed['identity_lock_notes']?.toString() ?? '').trim();
+    final finalPrompt =
+        (parsed['final_prompt']?.toString() ?? extracted.text!).trim();
+
+    return IdentityFusionResult(
+      finalPrompt: finalPrompt,
+      identityLockNotes: notes,
+      usedKeyIndex: -1,
+      visionModel: res.usedModel,
+      serverQuota: res.quota,
+    );
+  }
+
+  // ===================== Prompt Refinement (Cloudflare Proxy Mode) =====================
+
+  Future<RefinePromptResult> refinePromptViaCloud({
+    required String proxyBaseUrl,
+    required String deviceId,
+    required String modelName,
+    required RefineAction action,
+    required String currentPrompt,
+    CancelToken? cancelToken,
+  }) async {
+    final prompt = buildRefinePrompt(action, currentPrompt);
+    final currentModel =
+        modelName.replaceFirst('models/', '').trim().isEmpty
+            ? defaultModel
+            : modelName.replaceFirst('models/', '').trim();
+
+    final res = await _postViaCloudProxy(
+      proxyBaseUrl: proxyBaseUrl,
+      deviceId: deviceId,
+      model: currentModel,
+      action: 'refine',
+      cancelToken: cancelToken,
+      payload: <String, Object?>{
+        'contents': <Map<String, Object>>[
+          <String, Object>{
+            'role': 'user',
+            'parts': <Map<String, String>>[
+              <String, String>{'text': prompt},
+            ],
+          },
+        ],
+        'generationConfig': const <String, Object>{
+          'temperature': 0.25,
+          'maxOutputTokens': 4096,
+        },
+        'safetySettings': _permissiveSafetySettings,
+      },
+    );
+
+    final extracted = _extractResponseText(res.data);
+    if (extracted.text == null) {
+      throw GeminiApiException(
+        kind: GeminiErrorKind.safetyBlocked,
+        technicalDetail: extracted.error,
+        usedBuiltInKeys: true,
+      );
+    }
+    return RefinePromptResult(
+      refinedText: extracted.text!.trim(),
+      usedKeyIndex: -1,
+      usedModel: res.usedModel,
+      serverQuota: res.quota,
+    );
+  }
+
+  // ===================== Tab 1: Extract Prompt (Direct Personal Key Mode) =====================
 
   Future<PromptGenerationResult> generatePromptFromImage({
     required List<String> apiKeys,
@@ -213,15 +672,21 @@ class GeminiApiClient {
     required int origWidth,
     required int origHeight,
     required PromptMode mode,
-    required TargetPlatformPreset platform,
+    TargetPlatformPreset platform = TargetPlatformPreset.geminiApp,
     String customInstructions = '',
+    bool silentBuiltInMode = false,
     CancelToken? cancelToken,
     KeyRotatedCallback? onKeyRotated,
     ModelFallbackCallback? onModelFallback,
   }) async {
     final keys = apiKeys.map((k) => k.trim()).where((k) => k.isNotEmpty).toList();
     if (keys.isEmpty) {
-      throw Exception('No API keys configured. Please add at least one key in Settings.');
+      throw GeminiApiException(
+        kind: GeminiErrorKind.invalidKey,
+        technicalDetail:
+            'No API keys configured. Please add at least one key in Settings.',
+        usedBuiltInKeys: silentBuiltInMode,
+      );
     }
 
     final b64 = await Isolate.run(() => base64Encode(optimizedBytes));
@@ -240,7 +705,8 @@ class GeminiApiClient {
         'role': 'user',
         'parts': <Map<String, Object>>[
           const <String, Object>{
-            'text': 'Analyze the attached image carefully and return the requested JSON object.',
+            'text':
+                'Analyze the attached image carefully and return the requested JSON object.',
           },
           <String, Object>{
             'inlineData': <String, String>{
@@ -337,8 +803,14 @@ class GeminiApiClient {
               origHeight: origHeight,
             );
           }
-          throw Exception(extracted.error);
+          throw GeminiApiException(
+            kind: GeminiErrorKind.safetyBlocked,
+            technicalDetail: extracted.error,
+            usedBuiltInKeys: silentBuiltInMode,
+          );
         } on GeminiCancelledException {
+          rethrow;
+        } on GeminiApiException {
           rethrow;
         } catch (exc) {
           if (exc is DioException && CancelToken.isCancel(exc)) {
@@ -356,8 +828,11 @@ class GeminiApiClient {
               attempt = 0;
               continue;
             }
-            throw Exception(
-              "Model '$currentModel' is unavailable:\n${extractGeminiErrorMessage(exc)}",
+            throw _buildTypedException(
+              exc,
+              silentBuiltInMode: silentBuiltInMode,
+              keyIdx: idx,
+              model: currentModel,
             );
           }
 
@@ -366,8 +841,11 @@ class GeminiApiClient {
               onKeyRotated?.call(idx, idx + 1, 'quota');
               break;
             }
-            throw Exception(
-              'API key #${idx + 1} quota/rate-limit exhausted (Model: $currentModel).\n\n${extractGeminiErrorMessage(exc)}',
+            throw _buildTypedException(
+              exc,
+              silentBuiltInMode: silentBuiltInMode,
+              keyIdx: idx,
+              model: currentModel,
             );
           }
 
@@ -376,14 +854,17 @@ class GeminiApiClient {
               onKeyRotated?.call(idx, idx + 1, 'invalid');
               break;
             }
-            throw Exception(
-              'API key #${idx + 1} is invalid or unauthorized.\n\n${extractGeminiErrorMessage(exc)}',
+            throw _buildTypedException(
+              exc,
+              silentBuiltInMode: silentBuiltInMode,
+              keyIdx: idx,
+              model: currentModel,
             );
           }
 
           if (isTransientError(exc)) {
             final nxt = _nextFallbackModel(currentModel, triedModels);
-            if (nxt != null) {
+            if (nxt != null && !isNetworkError(exc)) {
               final oldM = currentModel;
               currentModel = nxt;
               triedModels.add(nxt);
@@ -392,24 +873,30 @@ class GeminiApiClient {
               continue;
             }
             if (attempt < 2) {
-              await Future<void>.delayed(const Duration(milliseconds: 1200));
+              await Future<void>.delayed(const Duration(milliseconds: 1000));
               continue;
             }
           }
 
-          throw Exception(
-            'Error (Key #${idx + 1} | Model: $currentModel):\n${extractGeminiErrorMessage(exc)}',
+          throw _buildTypedException(
+            exc,
+            silentBuiltInMode: silentBuiltInMode,
+            keyIdx: idx,
+            model: currentModel,
           );
         }
       }
     }
 
-    throw Exception(
-      'All ${keys.length} API key(s) failed or hit quota.\nLast error: ${extractGeminiErrorMessage(lastError ?? "Unknown")}',
+    throw _buildTypedException(
+      lastError ?? 'All API keys failed or hit quota.',
+      silentBuiltInMode: silentBuiltInMode,
+      keyIdx: keys.length - 1,
+      model: currentModel,
     );
   }
 
-  // ===================== Tab 2: Dual-Image Identity Fusion =====================
+  // ===================== Tab 2: Dual-Image Identity Fusion (Direct Personal Key Mode) =====================
 
   Future<IdentityFusionResult> generateIdentityFusionPrompt({
     required List<String> apiKeys,
@@ -422,13 +909,19 @@ class GeminiApiClient {
     required int targetOrigHeight,
     required IdentityTransferMode transferMode,
     String extraInstructions = '',
+    bool silentBuiltInMode = false,
     CancelToken? cancelToken,
     KeyRotatedCallback? onKeyRotated,
     ModelFallbackCallback? onModelFallback,
   }) async {
     final keys = apiKeys.map((k) => k.trim()).where((k) => k.isNotEmpty).toList();
     if (keys.isEmpty) {
-      throw Exception('No API keys configured. Please add at least one key in Settings.');
+      throw GeminiApiException(
+        kind: GeminiErrorKind.invalidKey,
+        technicalDetail:
+            'No API keys configured. Please add at least one key in Settings.',
+        usedBuiltInKeys: silentBuiltInMode,
+      );
     }
 
     final encoded = await Isolate.run(
@@ -553,8 +1046,14 @@ class GeminiApiClient {
             usedKeyIdx = idx;
             break;
           }
-          throw Exception(extracted.error);
+          throw GeminiApiException(
+            kind: GeminiErrorKind.safetyBlocked,
+            technicalDetail: extracted.error,
+            usedBuiltInKeys: silentBuiltInMode,
+          );
         } on GeminiCancelledException {
+          rethrow;
+        } on GeminiApiException {
           rethrow;
         } catch (exc) {
           if (exc is DioException && CancelToken.isCancel(exc)) {
@@ -562,7 +1061,8 @@ class GeminiApiClient {
           }
           lastError = exc;
 
-          if (isModelNotFoundError(exc) || isTransientError(exc)) {
+          if (isModelNotFoundError(exc) ||
+              (isTransientError(exc) && !isNetworkError(exc))) {
             final nxt = _nextFallbackModel(currentModel, triedModels);
             if (nxt != null) {
               final oldM = currentModel;
@@ -580,18 +1080,24 @@ class GeminiApiClient {
               onKeyRotated?.call(idx, idx + 1, reason);
               break;
             }
-            throw Exception(
-              'Key #${idx + 1} failed ($currentModel):\n${extractGeminiErrorMessage(exc)}',
+            throw _buildTypedException(
+              exc,
+              silentBuiltInMode: silentBuiltInMode,
+              keyIdx: idx,
+              model: currentModel,
             );
           }
 
           if (isTransientError(exc) && attempt < 2) {
-            await Future<void>.delayed(const Duration(milliseconds: 1200));
+            await Future<void>.delayed(const Duration(milliseconds: 1000));
             continue;
           }
 
-          throw Exception(
-            'Error ($currentModel):\n${extractGeminiErrorMessage(exc)}',
+          throw _buildTypedException(
+            exc,
+            silentBuiltInMode: silentBuiltInMode,
+            keyIdx: idx,
+            model: currentModel,
           );
         }
       }
@@ -600,8 +1106,11 @@ class GeminiApiClient {
     }
 
     if (rawText == null) {
-      throw Exception(
-        'All keys failed.\nLast error: ${extractGeminiErrorMessage(lastError ?? "Unknown")}',
+      throw _buildTypedException(
+        lastError ?? 'All API keys failed.',
+        silentBuiltInMode: silentBuiltInMode,
+        keyIdx: keys.length - 1,
+        model: currentModel,
       );
     }
 
@@ -617,19 +1126,24 @@ class GeminiApiClient {
     );
   }
 
-  // ===================== One-Click AI Prompt Refinement =====================
+  // ===================== One-Click AI Prompt Refinement (Direct Personal Key Mode) =====================
 
   Future<RefinePromptResult> refinePrompt({
     required List<String> apiKeys,
     required String modelName,
     required RefineAction action,
     required String currentPrompt,
+    bool silentBuiltInMode = false,
     CancelToken? cancelToken,
     KeyRotatedCallback? onKeyRotated,
   }) async {
     final keys = apiKeys.map((k) => k.trim()).where((k) => k.isNotEmpty).toList();
     if (keys.isEmpty) {
-      throw Exception('No API keys configured.');
+      throw GeminiApiException(
+        kind: GeminiErrorKind.invalidKey,
+        technicalDetail: 'No API keys configured.',
+        usedBuiltInKeys: silentBuiltInMode,
+      );
     }
 
     final prompt = buildRefinePrompt(action, currentPrompt);
@@ -675,13 +1189,22 @@ class GeminiApiClient {
               usedModel: currentModel,
             );
           }
-          throw Exception(extracted.error);
+          throw GeminiApiException(
+            kind: GeminiErrorKind.safetyBlocked,
+            technicalDetail: extracted.error,
+            usedBuiltInKeys: silentBuiltInMode,
+          );
+        } on GeminiCancelledException {
+          rethrow;
+        } on GeminiApiException {
+          rethrow;
         } catch (exc) {
           if (exc is DioException && CancelToken.isCancel(exc)) {
             throw const GeminiCancelledException();
           }
           lastErr = exc;
-          if (isModelNotFoundError(exc) || isTransientError(exc)) {
+          if (isModelNotFoundError(exc) ||
+              (isTransientError(exc) && !isNetworkError(exc))) {
             final nxt = _nextFallbackModel(currentModel, triedModels);
             if (nxt != null) {
               currentModel = nxt;
@@ -695,13 +1218,21 @@ class GeminiApiClient {
             onKeyRotated?.call(idx, idx + 1, reason);
             break;
           }
-          throw Exception(extractGeminiErrorMessage(exc));
+          throw _buildTypedException(
+            exc,
+            silentBuiltInMode: silentBuiltInMode,
+            keyIdx: idx,
+            model: currentModel,
+          );
         }
       }
     }
 
-    throw Exception(
-      'All keys failed.\nLast error: ${extractGeminiErrorMessage(lastErr ?? "Unknown")}',
+    throw _buildTypedException(
+      lastErr ?? 'All API keys failed.',
+      silentBuiltInMode: silentBuiltInMode,
+      keyIdx: keys.length - 1,
+      model: currentModel,
     );
   }
 
@@ -805,12 +1336,16 @@ class GeminiApiClient {
       try {
         final resp = await _dio.get<Map<String, dynamic>>(
           '/models',
-          queryParameters: <String, Object>{
-            'key': key,
+          queryParameters: const <String, Object>{
             'pageSize': 200,
           },
           cancelToken: cancelToken,
-          options: Options(receiveTimeout: const Duration(seconds: 20)),
+          options: Options(
+            receiveTimeout: const Duration(seconds: 20),
+            headers: <String, Object>{
+              'x-goog-api-key': key,
+            },
+          ),
         );
         final list = resp.data?['models'];
         final rawNames = <String>[];

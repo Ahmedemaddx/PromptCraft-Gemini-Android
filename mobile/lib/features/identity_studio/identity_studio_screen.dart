@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -12,6 +11,7 @@ import '../../core/media/native_bridge.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../shared/widgets/brand_icons.dart';
 import '../../shared/widgets/premium_widgets.dart';
+import '../../shared/widgets/studio_sheets.dart';
 import 'identity_controller.dart';
 
 class IdentityStudioScreen extends ConsumerStatefulWidget {
@@ -61,7 +61,8 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                 ListTile(
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
-                    side: BorderSide(color: p.brandViolet.withValues(alpha: 0.4)),
+                    side:
+                        BorderSide(color: p.brandViolet.withValues(alpha: 0.4)),
                   ),
                   tileColor: p.primarySoft,
                   leading: Icon(Icons.bookmark_rounded, color: p.brandViolet),
@@ -84,7 +85,10 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                 label: s.t('btn_gallery'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _loadSlotFromSource(isUserSlot: isUserSlot, source: 'gallery');
+                  _loadSlotFromSource(
+                    isUserSlot: isUserSlot,
+                    source: 'gallery',
+                  );
                 },
               ),
               _SheetOptionTile(
@@ -93,7 +97,10 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                 label: s.t('btn_camera'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _loadSlotFromSource(isUserSlot: isUserSlot, source: 'camera');
+                  _loadSlotFromSource(
+                    isUserSlot: isUserSlot,
+                    source: 'camera',
+                  );
                 },
               ),
               _SheetOptionTile(
@@ -102,7 +109,10 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                 label: s.t('btn_paste'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _loadSlotFromSource(isUserSlot: isUserSlot, source: 'paste');
+                  _loadSlotFromSource(
+                    isUserSlot: isUserSlot,
+                    source: 'paste',
+                  );
                 },
               ),
               _SheetOptionTile(
@@ -253,11 +263,26 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
     });
   }
 
+  Future<void> _openInGemini() async {
+    final s = ref.read(appStringsProvider);
+    final text = _promptCtrl.text.trim();
+    if (ref.read(appSettingsProvider).hapticsEnabled) {
+      HapticFeedback.mediumImpact();
+    }
+    await NativeAndroidBridge.openGeminiWithPrompt(
+      text,
+      isArabic: s.isRtl,
+      isIdentityFusion: true,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final s = ref.watch(appStringsProvider);
     final settings = ref.watch(appSettingsProvider);
+    final usingPersonal = ref.watch(usingPersonalKeyProvider);
+    final quota = ref.watch(dailyQuotaProvider);
     final studio = ref.watch(identityStudioProvider);
     final savedPortrait = ref.watch(savedPortraitProvider);
 
@@ -273,13 +298,20 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
 
     ref.listen<IdentityStudioState>(identityStudioProvider, (prev, next) {
       if (prev?.lastEventId != next.lastEventId) {
-        if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
-          final missingKey = next.errorMessage == s.t('err_key_missing');
+        if (next.suggestionReason != null) {
+          showOwnKeySuggestionSheet(
+            context,
+            s: s,
+            reason: next.suggestionReason!,
+            onAddOwnKey: () => context.go('/settings'),
+          );
+        } else if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
+          final isKeyErr = next.errorMessage == s.t('err_personal_key_invalid');
           showStudioSnack(
             context,
             next.errorMessage!,
             isError: true,
-            action: missingKey
+            action: isKeyErr
                 ? SnackBarAction(
                     label: s.t('go_settings'),
                     onPressed: () => context.go('/settings'),
@@ -297,7 +329,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
           if (_scrollCtrl.hasClients) {
             _scrollCtrl.animateTo(
               _scrollCtrl.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 450),
+              duration: const Duration(milliseconds: 380),
               curve: Curves.easeOutCubic,
             );
           }
@@ -308,13 +340,12 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
     return Scaffold(
       body: CustomScrollView(
         controller: _scrollCtrl,
-        physics: const BouncingScrollPhysics(),
         slivers: <Widget>[
           SliverAppBar(
             floating: true,
             snap: true,
-            toolbarHeight: 68,
-            backgroundColor: p.canvas.withValues(alpha: 0.92),
+            toolbarHeight: 66,
+            backgroundColor: p.canvas.withValues(alpha: 0.96),
             title: Row(
               children: <Widget>[
                 const AppLogoMark(size: 36),
@@ -332,7 +363,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                             ),
                       ),
                       Text(
-                        '2-Photo Biometric Lock · Gemini App',
+                        '2-Photo Biometric Lock · Gemini',
                         style: AppTheme.mono(
                           fontSize: 10.5,
                           color: p.brandViolet,
@@ -344,6 +375,30 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
               ],
             ),
             actions: <Widget>[
+              StatusPill(
+                icon: usingPersonal
+                    ? Icons.vpn_key_rounded
+                    : Icons.auto_awesome_rounded,
+                label: usingPersonal
+                    ? s.t('quota_pill_personal')
+                    : s.t('quota_pill_free', <String, Object?>{
+                        'rem': quota.remaining,
+                        'total': quota.dailyLimit,
+                      }),
+                color: usingPersonal
+                    ? p.okText
+                    : (quota.isExhausted ? p.warnText : p.primaryText),
+                backgroundColor: usingPersonal
+                    ? p.okSoft
+                    : (quota.isExhausted ? p.warnSoft : p.primarySoft),
+                borderColor: usingPersonal
+                    ? p.okBorder.withValues(alpha: 0.65)
+                    : (quota.isExhausted
+                        ? p.warnBorder.withValues(alpha: 0.7)
+                        : p.brandBlue.withValues(alpha: 0.35)),
+                mono: !usingPersonal,
+                onTap: () => showQuotaStatusSheet(context, ref),
+              ),
               if (studio.userImage != null ||
                   studio.targetImage != null ||
                   studio.finalPrompt.isNotEmpty)
@@ -362,7 +417,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
           ),
 
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 118),
             sliver: SliverList(
               delegate: SliverChildListDelegate(<Widget>[
                 // Intro Banner
@@ -408,7 +463,8 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                             emptyHint: s.t('id_user_drop'),
                             image: studio.userImage,
                             isScanning: studio.isRunning,
-                            onPick: () => _showSlotPickerSheet(isUserSlot: true),
+                            onPick: () =>
+                                _showSlotPickerSheet(isUserSlot: true),
                             onCrop: () => _cropSlot(isUserSlot: true),
                             onClear: ref
                                 .read(identityStudioProvider.notifier)
@@ -440,7 +496,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                       shape: CircleBorder(
                         side: BorderSide(color: p.borderStrong, width: 1.5),
                       ),
-                      elevation: 6,
+                      elevation: 4,
                       child: InkWell(
                         customBorder: const CircleBorder(),
                         onTap: studio.isRunning
@@ -464,7 +520,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                       ),
                     ),
                   ],
-                ).animate().fadeIn(duration: 280.ms),
+                ),
 
                 const SizedBox(height: 10),
 
@@ -547,7 +603,8 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                           ),
                           ButtonSegment<IdentityTransferMode>(
                             value: IdentityTransferMode.keepUserOutfit,
-                            icon: const Icon(Icons.person_pin_rounded, size: 16),
+                            icon:
+                                const Icon(Icons.person_pin_rounded, size: 16),
                             label: Text(
                               s.t('id_transfer_keep_outfit'),
                               maxLines: 1,
@@ -768,11 +825,69 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                           fillColor: p.canvas.withValues(alpha: 0.65),
                         ),
                       ),
+
+                      if (studio.finalPrompt.trim().isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: p.okSoft,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: p.okBorder.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 17,
+                                color: p.ok,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  s.t('gemini_auto_hint_fusion'),
+                                  style: TextStyle(
+                                    fontSize: 11.8,
+                                    height: 1.4,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.okText,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
 
-                      // Primary Copy + Direct Launch Gemini App Row
+                      // Primary Direct Launch Gemini + Copy + Share + Export Row
                       Row(
                         children: <Widget>[
+                          Expanded(
+                            flex: 3,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: p.ok,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: studio.finalPrompt.trim().isEmpty
+                                  ? null
+                                  : _openInGemini,
+                              icon: const Icon(
+                                Icons.rocket_launch_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                s.t('open_gemini'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             flex: 2,
                             child: FilledButton.icon(
@@ -787,37 +902,10 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                                 _justCopied
                                     ? Icons.check_rounded
                                     : Icons.copy_rounded,
-                                size: 18,
-                              ),
-                              label: Text(
-                                _justCopied ? s.t('copied') : s.t('copy'),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: p.ok,
-                                foregroundColor: Colors.white,
-                              ),
-                              onPressed: () async {
-                                if (studio.finalPrompt.trim().isNotEmpty) {
-                                  await Clipboard.setData(
-                                    ClipboardData(
-                                      text: studio.finalPrompt.trim(),
-                                    ),
-                                  );
-                                }
-                                await NativeAndroidBridge.openGeminiApp();
-                              },
-                              icon: const Icon(
-                                Icons.rocket_launch_rounded,
                                 size: 17,
                               ),
                               label: Text(
-                                s.t('open_gemini'),
+                                _justCopied ? s.t('copied') : s.t('copy'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -840,7 +928,7 @@ class _IdentityStudioScreenState extends ConsumerState<IdentityStudioScreen> {
                                 ? null
                                 : () => NativeAndroidBridge.exportPromptAsTxt(
                                       studio.finalPrompt,
-                                      prefix: 'gemini_fusion',
+                                      prefix: 'prompt_gemini_fusion',
                                     ),
                             icon: const Icon(
                               Icons.description_outlined,
@@ -977,7 +1065,34 @@ class _PhotoSlotCard extends StatelessWidget {
                         children: <Widget>[
                           Container(
                             color: const Color(0xFF090D16),
-                            child: Image.memory(image!.bytes, fit: BoxFit.cover),
+                            child: Image.memory(
+                              image!.bytes,
+                              fit: BoxFit.cover,
+                              cacheWidth: 480,
+                              gaplessPlayback: true,
+                              filterQuality: FilterQuality.medium,
+                            ),
+                          ),
+                          PositionedDirectional(
+                            bottom: 6,
+                            start: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xCC0F172A),
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(
+                                '${image!.sizeKb}KB',
+                                style: AppTheme.mono(
+                                  fontSize: 9.5,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
                           ),
                           PositionedDirectional(
                             top: 6,

@@ -1,0 +1,15 @@
+{
+  "name": "prompt-gemini-cloudflare-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker + D1 backend for Prompt Gemini (Hidden Gemini API Key Proxy, Pacific 4/day Quota, Analytics Dashboard, and In-App Auto-Update Config)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute prompt-gemini-db --remote --file=./schema.sql",
+    "db:init:local": "wrangler d1 execute prompt-gemini-db --local --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

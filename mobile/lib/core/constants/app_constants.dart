@@ -1,18 +1,42 @@
-/// PromptCraft Gemini Mobile — Core Constants, Live-Verified Free-Tier Models,
-/// Prompt Modes, Target Platforms, and Official Developer Links.
+/// Prompt Gemini Mobile — Core Constants, Live-Verified Free-Tier Models,
+/// Prompt Modes, Quota Limits, Compression Caps, and Official Links.
 library;
 
-const String appOrg = 'PromptCraft';
-const String appName = 'PromptCraft Gemini';
-const String appVersion = '2.0.0';
+const String appOrg = 'Prompt Gemini';
+const String appName = 'Prompt Gemini';
+const String appVersion = '2.1.0';
+const int appBuildNumber = 2;
 
-// Official ByteAhmed & Google Gemini URLs
+// Official ByteAhmed, Updates Channels, Cloud Backend & Google Gemini URLs
 const String devWebsiteUrl = 'https://byteahmed.wuaze.com/';
+const String updatesWhatsappChannelUrl =
+    'https://whatsapp.com/channel/0029VbBOdcu0G0XncNxlqC2X';
+const String devYoutubeUrl = 'https://www.youtube.com/@ByteAhmedd';
 const String devFacebookUrl = 'https://www.facebook.com/ahmd.mad.883579';
 const String devWhatsappUrl = 'https://wa.me/201006241423';
 const String devTelegramUrl = 'https://t.me/ahmedzz2';
 const String aiStudioApiKeyUrl = 'https://aistudio.google.com/apikey';
 const String geminiWebAppUrl = 'https://gemini.google.com/app';
+
+/// Deployed Cloudflare Worker URL (see `cloudflare-worker/DEPLOY_GUIDE.md`).
+/// Built-in Gemini API keys live ONLY on Cloudflare Secrets — never inside the APK.
+const String cloudflareWorkerBaseUrl =
+    'https://prompt-gemini-api.byteahmed.workers.dev';
+
+/// Official GitHub repository used for direct in-app APK updates (GitHub Releases).
+const String githubRepoSlug = 'Ahmedemaddx/PromptCraft-Gemini-Android';
+
+bool get isCloudBackendConfigured =>
+    cloudflareWorkerBaseUrl.trim().startsWith('http://') ||
+    cloudflareWorkerBaseUrl.trim().startsWith('https://');
+
+/// Daily free image generation quota when using the built-in app keys.
+/// Resets every day at 12:00 AM Pacific Time (shown in the user's local timezone).
+const int appDailyFreeImageLimit = 4;
+
+/// Strict maximum compressed image size sent to the Gemini API (400 KB)
+/// to minimize token consumption and keep the app fast on all devices.
+const int maxApiImageBytes = 400 * 1024;
 
 // Default & curated LIVE-VERIFIED working Free-Tier Gemini API vision models
 const String defaultModel = 'gemini-2.5-flash';
@@ -187,23 +211,15 @@ enum PromptMode {
   }
 }
 
-/// Target AI image generation platforms (Tab 1 — Extract Studio).
+/// Target AI image generation platform (exclusively Google Gemini).
 enum TargetPlatformPreset {
-  geminiApp('gemini_app'),
-  midjourney('midjourney'),
-  flux('flux'),
-  imagen('imagen'),
-  sdxl('sdxl');
+  geminiApp('gemini_app');
 
   const TargetPlatformPreset(this.id);
   final String id;
 
-  static TargetPlatformPreset fromId(String? id) {
-    return TargetPlatformPreset.values.firstWhere(
-      (e) => e.id == id,
-      orElse: () => TargetPlatformPreset.geminiApp,
-    );
-  }
+  static TargetPlatformPreset fromId(String? id) =>
+      TargetPlatformPreset.geminiApp;
 }
 
 /// Identity Studio transfer modes (Tab 2 — 2-Photo Gemini App Fusion Prompt).

@@ -36,7 +36,7 @@ void main() {
     });
   });
 
-  group('Prompt Engine Postprocessing', () {
+  group('Prompt Engine Postprocessing (Gemini Exclusive)', () {
     test('extracts JSON from raw and markdown-fenced Gemini responses', () {
       const fenced = '''```json
 {"person_count": 1, "prompt_body": "Editorial 85mm studio portrait in tailored wool coat."}
@@ -47,16 +47,18 @@ void main() {
       expect(parsed['prompt_body'], contains('tailored wool coat'));
     });
 
-    test('appends Midjourney --ar and --v 7 flags cleanly', () {
-      const raw = '{"person_count": 0, "prompt_body": "Minimalist glass perfume bottle on dark basalt stone"}';
+    test('produces clean natural Gemini prose without external platform CLI flags', () {
+      const raw =
+          '{"person_count": 0, "prompt_body": "Minimalist glass perfume bottle on dark basalt stone in soft window light."}';
       final result = postprocessGeneration(
         rawText: raw,
         mode: PromptMode.exactReplica,
-        platform: TargetPlatformPreset.midjourney,
         imgWidth: 1080,
         imgHeight: 1920,
       );
-      expect(result, endsWith('--ar 9:16 --v 7'));
+      expect(result, isNot(contains('--ar')));
+      expect(result, isNot(contains('--v 7')));
+      expect(result, contains('Minimalist glass perfume bottle'));
     });
 
     test('enforces <= 1026 char budget in compactPose mode', () {
@@ -68,7 +70,6 @@ void main() {
       final result = postprocessGeneration(
         rawText: raw,
         mode: PromptMode.compactPose,
-        platform: TargetPlatformPreset.geminiApp,
       );
       expect(result.length, lessThanOrEqualTo(moderateCharLimit));
       expect(result, startsWith('Strict 1:1 Facial Identity Lock:'));

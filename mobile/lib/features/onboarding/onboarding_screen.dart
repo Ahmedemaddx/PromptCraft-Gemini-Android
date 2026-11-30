@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,6 +9,7 @@ import '../../core/media/native_bridge.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../shared/widgets/brand_icons.dart';
 import '../../shared/widgets/premium_widgets.dart';
+import '../../shared/widgets/studio_sheets.dart';
 
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key});
@@ -20,6 +20,7 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final TextEditingController _keyCtrl = TextEditingController();
+  bool _showOwnKeySection = false;
   bool _verifying = false;
   String? _statusMsg;
   bool _statusIsError = false;
@@ -28,6 +29,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   void dispose() {
     _keyCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _startFreeNow() async {
+    await ref.read(appSettingsProvider.notifier).markOnboardingDone();
+    if (mounted) context.go('/extract');
   }
 
   Future<void> _verifyAndStart() async {
@@ -69,7 +75,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           <String, Object?>{'ms': res.latencyMs},
         );
       });
-      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await Future<void>.delayed(const Duration(milliseconds: 550));
       if (mounted) context.go('/extract');
     } else {
       setState(() {
@@ -78,11 +84,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         _statusMsg = '${s.t('onboard_key_bad')}\n${res.message}';
       });
     }
-  }
-
-  Future<void> _skip() async {
-    await ref.read(appSettingsProvider.notifier).markOnboardingDone();
-    if (mounted) context.go('/extract');
   }
 
   @override
@@ -112,20 +113,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
 
               // Hero Brand Header
-              Center(
-                child: const AppLogoMark(size: 76)
-                    .animate()
-                    .scale(
-                      begin: const Offset(0.85, 0.85),
-                      end: const Offset(1, 1),
-                      duration: 420.ms,
-                      curve: Curves.easeOutBack,
-                    )
-                    .fadeIn(),
-              ),
+              const Center(child: AppLogoMark(size: 74)),
               const SizedBox(height: 16),
               Center(
                 child: Container(
@@ -169,96 +160,195 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   color: p.textSecondary,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
 
-              // Setup Card
+              // Feature Highlights Card
               StudioCard(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Text(
-                      s.t('onboard_step1'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: p.textPrimary,
-                      ),
+                    _FeatureBullet(
+                      icon: Icons.auto_awesome_rounded,
+                      color: p.brandBlue,
+                      text: s.t('onboard_feat_quota'),
                     ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () =>
-                          NativeAndroidBridge.openUrl(aiStudioApiKeyUrl),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                      label: Text(s.t('onboard_get_key')),
+                    const SizedBox(height: 11),
+                    _FeatureBullet(
+                      icon: Icons.compress_rounded,
+                      color: p.ok,
+                      text: s.t('onboard_feat_compress'),
+                    ),
+                    const SizedBox(height: 11),
+                    _FeatureBullet(
+                      icon: Icons.rocket_launch_rounded,
+                      color: p.brandViolet,
+                      text: s.t('onboard_feat_gemini'),
                     ),
                     const SizedBox(height: 18),
-                    Text(
-                      s.t('onboard_step2'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _keyCtrl,
-                      textDirection: TextDirection.ltr,
-                      style: AppTheme.mono(fontSize: 12.5),
-                      decoration: InputDecoration(
-                        hintText: s.t('settings_key_placeholder'),
-                        hintTextDirection: s.textDirection,
-                        prefixIcon: const Icon(Icons.key_rounded, size: 20),
-                      ),
-                    ),
-                    if (_statusMsg != null) ...<Widget>[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: _statusIsError ? p.dangerSoft : p.okSoft,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color:
-                                _statusIsError ? p.dangerBorder : p.okBorder,
-                          ),
-                        ),
-                        child: Text(
-                          _statusMsg!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: _statusIsError ? p.dangerText : p.okText,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 16),
                     AuroraCtaButton(
-                      label: s.t('onboard_test_start'),
-                      icon: Icons.rocket_launch_rounded,
-                      isLoading: _verifying,
-                      onPressed: _verifying ? null : _verifyAndStart,
+                      label: s.t('onboard_start_free'),
+                      icon: Icons.play_arrow_rounded,
+                      onPressed: _verifying ? null : _startFreeNow,
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
-              TextButton(
-                onPressed: _verifying ? null : _skip,
-                child: Text(
-                  s.t('onboard_skip'),
-                  style: TextStyle(
-                    color: p.textSecondary,
-                    fontWeight: FontWeight.w700,
-                  ),
+
+              // Optional Personal Key Expandable Card
+              StudioCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => setState(
+                        () => _showOwnKeySection = !_showOwnKeySection,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.vpn_key_rounded,
+                              size: 19,
+                              color: p.brandBlue,
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                s.t('onboard_add_own_key_toggle'),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              _showOwnKeySection
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              color: p.textSecondary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showOwnKeySection) ...<Widget>[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => showApiKeyGuideSheet(context, s),
+                        icon: const Icon(Icons.menu_book_rounded, size: 17),
+                        label: Text(s.t('onboard_how_to_get_key')),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            NativeAndroidBridge.openUrl(aiStudioApiKeyUrl),
+                        icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                        label: Text(s.t('onboard_get_key')),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _keyCtrl,
+                        textDirection: TextDirection.ltr,
+                        style: AppTheme.mono(fontSize: 12.5),
+                        decoration: InputDecoration(
+                          hintText: s.t('settings_key_placeholder'),
+                          hintTextDirection: s.textDirection,
+                          prefixIcon: const Icon(Icons.key_rounded, size: 20),
+                        ),
+                      ),
+                      if (_statusMsg != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: _statusIsError ? p.dangerSoft : p.okSoft,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color:
+                                  _statusIsError ? p.dangerBorder : p.okBorder,
+                            ),
+                          ),
+                          child: Text(
+                            _statusMsg!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _statusIsError ? p.dangerText : p.okText,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _verifying ? null : _verifyAndStart,
+                        icon: _verifying
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.check_circle_rounded, size: 18),
+                        label: Text(s.t('onboard_test_start')),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _FeatureBullet extends StatelessWidget {
+  const _FeatureBullet({
+    required this.icon,
+    required this.color,
+    required this.text,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Row(
+      children: <Widget>[
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, size: 18, color: color),
+        ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 12.8,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+              height: 1.35,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

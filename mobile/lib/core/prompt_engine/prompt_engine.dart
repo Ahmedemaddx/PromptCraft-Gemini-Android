@@ -1,4 +1,4 @@
-/// Complete PromptCraft Prompt Engineering Engine (1:1 port of prompt_engine.py).
+/// Complete Prompt Gemini Prompt Engineering Engine (tailored exclusively for Google Gemini App).
 library;
 
 import 'dart:convert';
@@ -7,7 +7,7 @@ import '../constants/app_constants.dart';
 import 'aspect_ratio_utils.dart';
 import 'face_sanitizer.dart';
 
-// ===================== Platform Style Guides =====================
+// ===================== Google Gemini Style Guide =====================
 
 const Map<TargetPlatformPreset, String> platformGuides =
     <TargetPlatformPreset, String>{
@@ -19,33 +19,6 @@ STYLE RULES FOR GEMINI APP:
 - Mention the image orientation and aspect ratio naturally in prose (e.g., "Vertical 9:16 portrait composition" or "Widescreen 16:9 cinematic frame").
 - Do NOT append Midjourney flags (--ar, --v, --s) or Stable Diffusion weight syntax ((word:1.3)).
 - If visible text/signs/logos appear in the image, transcribe them verbatim inside double quotes with exact placement and typography style.
-''',
-  TargetPlatformPreset.midjourney: '''
-TARGET GENERATOR: Midjourney v7.
-STYLE RULES FOR MIDJOURNEY:
-- Write concise, high-impact, vivid visual phrases separated cleanly by commas and short clauses.
-- Front-load the subject, action, wardrobe, and core artistic style in the first 30 words.
-- Specify lighting, color grading, film stock / lens aesthetics concisely.
-- Do NOT include "--ar" or "--v" inside prompt_body (the app appends exact Midjourney parameters automatically).
-''',
-  TargetPlatformPreset.flux: '''
-TARGET GENERATOR: Flux (Flux Pro / Flux Dev).
-STYLE RULES FOR FLUX:
-- Write natural, highly descriptive, fluent English sentences with strong emphasis on tactile materials, exact spatial relationships (left, right, foreground, background), and realistic light interaction.
-- Flux renders typography accurately: transcribe any visible text verbatim in double quotes, specifying font style and surface.
-- Avoid quality-tag spam ("8k, masterpiece, ultra detailed"); describe real visual detail instead.
-''',
-  TargetPlatformPreset.imagen: '''
-TARGET GENERATOR: Google Imagen 4 / Whisk.
-STYLE RULES FOR IMAGEN 4:
-- Write a crystal-clear photographic studio brief covering: Shot type & framing, Subject & Wardrobe, Action/Pose, Environment & Depth, Lighting Setup & Color Palette, Camera Lens & Film Texture.
-- Use natural, precise visual language without tag soup or CLI flags.
-''',
-  TargetPlatformPreset.sdxl: '''
-TARGET GENERATOR: Stable Diffusion XL / General Diffusion.
-STYLE RULES FOR SDXL:
-- Produce well-structured, dense, comma-separated descriptive phrases: subject & pose, wardrobe & materials, setting & background, lighting & atmosphere, camera/lens specs, photographic realism cues.
-- Keep tokens clear, concrete, and non-contradictory.
 ''',
 };
 
@@ -115,7 +88,7 @@ REQUIREMENTS:
 
 ({String systemPrompt, double temperature}) buildSystemInstruction({
   required PromptMode mode,
-  required TargetPlatformPreset platform,
+  TargetPlatformPreset platform = TargetPlatformPreset.geminiApp,
   String customInstructions = '',
   int imgWidth = 0,
   int imgHeight = 0,
@@ -260,14 +233,12 @@ String prefaceForPersonCount(
   TargetPlatformPreset platform = TargetPlatformPreset.geminiApp,
 }) {
   if (n > 0) {
-    final base = platform == TargetPlatformPreset.geminiApp
-        ? 'Strict 1:1 Facial Identity Lock: Use the person in my attached reference photo as the sole, '
-            'unaltered identity anchor and preserve 100% of their exact facial bone structure, head shape, '
-            'eye shape and spacing, eyebrows, nose bridge and tip, lips, cheek contours, jawline, chin, '
-            'natural skin tone and unretouched pore texture, hair, and facial-hair state — with zero face '
-            'reshaping, zero beauty filter, zero plastic smoothing, and zero facial modification'
-        : 'Use the attached photo as the sole visual reference and preserve exact '
-            'facial features, hair, skin tone, and body proportions without any facial modification';
+    const base =
+        'Strict 1:1 Facial Identity Lock: Use the person in my attached reference photo as the sole, '
+        'unaltered identity anchor and preserve 100% of their exact facial bone structure, head shape, '
+        'eye shape and spacing, eyebrows, nose bridge and tip, lips, cheek contours, jawline, chin, '
+        'natural skin tone and unretouched pore texture, hair, and facial-hair state — with zero face '
+        'reshaping, zero beauty filter, zero plastic smoothing, and zero facial modification';
     if (n == 1) return '$base.';
     if (n == 2) return '$base for both individuals (Person 1 and Person 2).';
     final peopleList = List<String>.generate(n, (i) => 'Person ${i + 1}').join(', ');
@@ -279,7 +250,7 @@ String prefaceForPersonCount(
 String postprocessGeneration({
   required String rawText,
   required PromptMode mode,
-  required TargetPlatformPreset platform,
+  TargetPlatformPreset platform = TargetPlatformPreset.geminiApp,
   int imgWidth = 0,
   int imgHeight = 0,
 }) {
@@ -319,20 +290,6 @@ String postprocessGeneration({
     } else {
       finalPrompt = '$preface\n\n$body'.trim();
     }
-  }
-
-  if (platform == TargetPlatformPreset.midjourney) {
-    finalPrompt = finalPrompt
-        .replaceAll(RegExp(r'\s+--(?:ar|v|no)\s+[^\n]+$'), '')
-        .trim();
-    final ar = (imgWidth > 0 && imgHeight > 0)
-        ? computeAspectRatio(imgWidth, imgHeight)
-        : '';
-    final flags = <String>[
-      if (ar.isNotEmpty) '--ar $ar',
-      '--v 7',
-    ];
-    finalPrompt = '$finalPrompt ${flags.join(' ')}'.trim();
   }
 
   return finalPrompt.trim();

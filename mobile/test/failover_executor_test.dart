@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promptcraft_mobile/core/constants/app_constants.dart';
+import 'package:promptcraft_mobile/core/gemini/error_classifier.dart';
 import 'package:promptcraft_mobile/core/gemini/gemini_api_client.dart';
 
 class _FakeGeminiAdapter implements HttpClientAdapter {
@@ -36,13 +37,13 @@ ResponseBody _jsonResponse(Map<String, Object?> body, {int statusCode = 200}) {
 
 void main() {
   group('GeminiApiClient Resilient Failover & Fallback', () {
-    test('rotates automatically from quota-exhausted key #1 to healthy key #2', () async {
+    test('rotates automatically from quota-exhausted key #1 to healthy key #2 using x-goog-api-key header', () async {
       final usedKeys = <String>[];
       final rotations = <String>[];
 
       final dio = Dio(BaseOptions(baseUrl: 'https://generativelanguage.googleapis.com/v1beta'));
       dio.httpClientAdapter = _FakeGeminiAdapter((options) async {
-        final key = options.queryParameters['key']?.toString() ?? '';
+        final key = options.headers['x-goog-api-key']?.toString() ?? '';
         usedKeys.add(key);
         if (key == 'KEY_QUOTA') {
           return _jsonResponse(
@@ -82,7 +83,6 @@ void main() {
         origWidth: 1080,
         origHeight: 1350,
         mode: PromptMode.identityLock,
-        platform: TargetPlatformPreset.geminiApp,
         onKeyRotated: (skipped, next, reason) {
           rotations.add('$skipped->$next:$reason');
         },
@@ -94,6 +94,42 @@ void main() {
       expect(res.finalPrompt, startsWith('Strict 1:1 Facial Identity Lock:'));
       expect(res.finalPrompt, contains('Tailored charcoal blazer'));
       expect(res.finalPrompt, isNot(contains('internal reasoning')));
+    });
+
+    test('throws typed GeminiApiException(dailyQuota) when all keys exhaust daily quota in silent built-in mode', () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://generativelanguage.googleapis.com/v1beta'));
+      dio.httpClientAdapter = _FakeGeminiAdapter((options) async {
+        return _jsonResponse(
+          <String, Object?>{
+            'error': <String, Object?>{
+              'code': 429,
+              'status': 'RESOURCE_EXHAUSTED',
+              'message': 'Quota exceeded for requests per day',
+            },
+          },
+          statusCode: 429,
+        );
+      });
+
+      final client = GeminiApiClient(dio: dio);
+      await expectLater(
+        () => client.generatePromptFromImage(
+          apiKeys: const <String>['K1', 'K2', 'K3'],
+          modelName: 'gemini-2.5-flash',
+          optimizedBytes: Uint8List.fromList(<int>[1, 2, 3]),
+          mimeType: 'image/jpeg',
+          origWidth: 1080,
+          origHeight: 1350,
+          mode: PromptMode.exactReplica,
+          silentBuiltInMode: true,
+        ),
+        throwsA(
+          isA<GeminiApiException>()
+              .having((e) => e.kind, 'kind', GeminiErrorKind.dailyQuota)
+              .having((e) => e.usedBuiltInKeys, 'usedBuiltInKeys', isTrue)
+              .having((e) => e.shouldSuggestOwnKey, 'shouldSuggestOwnKey', isTrue),
+        ),
+      );
     });
 
     test('falls back to next verified model on 404 model not found', () async {
@@ -140,7 +176,6 @@ void main() {
         origWidth: 1920,
         origHeight: 1080,
         mode: PromptMode.exactReplica,
-        platform: TargetPlatformPreset.geminiApp,
         onModelFallback: (oldM, newM) => fallbacks.add('$oldM->$newM'),
       );
 

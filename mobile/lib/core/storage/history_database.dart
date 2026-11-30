@@ -137,6 +137,11 @@ class HistoryDatabase {
     return '${ts}_$rand';
   }
 
+  Future<String> thumbsDirectoryPath() async {
+    final dir = await _ensureThumbsDir();
+    return dir.path;
+  }
+
   Future<File?> resolveThumbFile(String thumbName) async {
     if (thumbName.isEmpty) return null;
     final dir = await _ensureThumbsDir();

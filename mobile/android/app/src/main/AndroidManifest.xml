@@ -6,10 +6,16 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Allows seamless in-app APK updates directly from GitHub Releases -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
-        <!-- Direct launch for Google Gemini Android app -->
+        <!-- Direct launch & text handoff for Google Gemini Android app -->
         <package android:name="com.google.android.apps.bard" />
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
         <!-- Support url_launcher HTTPS & messaging channels -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -23,7 +29,7 @@
 
     <application
         android:name="${applicationName}"
-        android:label="PromptCraft Gemini"
+        android:label="Prompt Gemini"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:enableOnBackInvokedCallback="true"
@@ -78,6 +84,17 @@
             android:name="com.yalantis.ucrop.UCropActivity"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
+
+        <!-- Secure FileProvider for direct in-app APK self-updates -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.promptgemini.updater_provider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <meta-data
             android:name="flutterEmbedding"

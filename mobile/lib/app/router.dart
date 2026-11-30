@@ -17,6 +17,7 @@ import '../features/identity_studio/identity_studio_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../shared/widgets/premium_widgets.dart';
+import '../shared/widgets/update_dialog.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
   final initialSettings = ref.read(appSettingsProvider);
@@ -89,6 +90,30 @@ class _StudioAppShellState extends ConsumerState<_StudioAppShell> {
   void initState() {
     super.initState();
     _initShareIntentReceiver();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _runSilentCloudBootstrap();
+    });
+  }
+
+  Future<void> _runSilentCloudBootstrap() async {
+    try {
+      final lang = ref.read(appSettingsProvider).language;
+      final usingPersonal = ref.read(usingPersonalKeyProvider);
+      final res = await ref.read(cloudServiceProvider).bootstrap(
+            lang: lang,
+            usesPersonalKey: usingPersonal,
+          );
+      if (!mounted) return;
+      if (res.quota != null) {
+        await ref.read(dailyQuotaProvider.notifier).syncFromServer(res.quota!);
+      }
+      if (res.update != null) {
+        ref.read(availableUpdateProvider.notifier).setUpdate(res.update);
+        if (mounted) {
+          await showInAppUpdateSheet(context, update: res.update!);
+        }
+      }
+    } catch (_) {}
   }
 
   @override

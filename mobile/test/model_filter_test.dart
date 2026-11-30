@@ -37,11 +37,27 @@ void main() {
   });
 
   group('Gemini Error Classifier', () {
-    test('classifies quota, invalid key, 404, transient, and schema errors', () {
+    test('classifies daily quota, rate limit, invalid key, 404, network, transient, and schema errors', () {
       expect(isQuotaError('HTTP 429 RESOURCE_EXHAUSTED quota exceeded'), isTrue);
+      expect(
+        classifyGeminiError('HTTP 429 RESOURCE_EXHAUSTED requests per day exceeded'),
+        GeminiErrorKind.dailyQuota,
+      );
+      expect(
+        classifyGeminiError('HTTP 429 Too Many Requests per minute'),
+        GeminiErrorKind.rateLimit,
+      );
       expect(isInvalidKeyError('API_KEY_INVALID: API key not valid'), isTrue);
+      expect(
+        classifyGeminiError('API_KEY_INVALID: API key not valid'),
+        GeminiErrorKind.invalidKey,
+      );
       expect(isModelNotFoundError('404 model is not found'), isTrue);
       expect(isTransientError('503 Service Unavailable overloaded'), isTrue);
+      expect(
+        classifyGeminiError('SocketException: Failed host lookup'),
+        GeminiErrorKind.network,
+      );
       expect(
         isSchemaOrMediaResolutionArgError('INVALID_ARGUMENT: unknown mediaResolution'),
         isTrue,

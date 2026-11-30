@@ -1,7 +1,64 @@
-/// Error classification utilities for automatic multi-key failover & model fallback.
+/// Smart Gemini API error classification for automatic failover,
+/// rate-limit / daily-quota recognition, and own-key suggestions.
 library;
 
 import 'package:dio/dio.dart';
+
+/// Structured error categories recognized across all Gemini API & Cloud Proxy calls.
+enum GeminiErrorKind {
+  appDailyLimit,
+  dailyQuota,
+  rateLimit,
+  invalidKey,
+  modelUnavailable,
+  cloudNotConfigured,
+  network,
+  safetyBlocked,
+  serverError,
+  unknown,
+}
+
+/// Typed exception thrown by [GeminiApiClient] so UI layers can react cleanly
+/// (e.g., suggest adding a personal API key when daily quota or 429 hits).
+class GeminiApiException implements Exception {
+  const GeminiApiException({
+    required this.kind,
+    required this.technicalDetail,
+    this.usedBuiltInKeys = false,
+  });
+
+  final GeminiErrorKind kind;
+  final String technicalDetail;
+  final bool usedBuiltInKeys;
+
+  bool get isQuotaOrRateLimit =>
+      kind == GeminiErrorKind.appDailyLimit ||
+      kind == GeminiErrorKind.dailyQuota ||
+      kind == GeminiErrorKind.rateLimit;
+
+  bool get shouldSuggestOwnKey =>
+      isQuotaOrRateLimit ||
+      kind == GeminiErrorKind.cloudNotConfigured ||
+      (usedBuiltInKeys &&
+          (kind == GeminiErrorKind.invalidKey ||
+              kind == GeminiErrorKind.serverError));
+
+  @override
+  String toString() => technicalDetail;
+}
+
+const List<String> _dailyQuotaKeywords = <String>[
+  'per_day',
+  'perday',
+  'per day',
+  'daily',
+  'rpd',
+  'generaterequestsperday',
+  'requests_per_day',
+  'requests per day',
+  'free_tier_requests',
+  'limit: 0',
+];
 
 const List<String> _quotaKeywords = <String>[
   'quota',
@@ -13,7 +70,11 @@ const List<String> _quotaKeywords = <String>[
   'too many requests',
   'per_day',
   'perday',
+  'per day',
+  'per_minute',
   'requests per minute',
+  'requests per day',
+  'tokens per minute',
 ];
 
 const List<String> _invalidKeyKeywords = <String>[
@@ -28,6 +89,7 @@ const List<String> _invalidKeyKeywords = <String>[
   'leaked',
   'reported as leaked',
   'key expired',
+  'api_key_service_blocked',
 ];
 
 const List<String> _modelNotFoundKeywords = <String>[
@@ -38,6 +100,18 @@ const List<String> _modelNotFoundKeywords = <String>[
   'deprecated',
   'does not exist',
   'no longer available',
+];
+
+const List<String> _networkKeywords = <String>[
+  'socketexception',
+  'failed host lookup',
+  'network is unreachable',
+  'connection refused',
+  'connection reset',
+  'connection closed',
+  'handshakeexception',
+  'no address associated',
+  'connection error',
 ];
 
 const List<String> _transientKeywords = <String>[
@@ -55,7 +129,18 @@ const List<String> _transientKeywords = <String>[
   'try again',
 ];
 
+const List<String> _safetyKeywords = <String>[
+  'empty response',
+  'block reason',
+  'safety',
+  'prohibited_content',
+  'recitation',
+];
+
 String extractGeminiErrorMessage(Object error) {
+  if (error is GeminiApiException) {
+    return error.technicalDetail;
+  }
   if (error is DioException) {
     final status = error.response?.statusCode;
     final data = error.response?.data;
@@ -78,19 +163,70 @@ String extractGeminiErrorMessage(Object error) {
   return error.toString();
 }
 
+bool isDailyQuotaError(Object error) {
+  if (error is GeminiApiException) {
+    return error.kind == GeminiErrorKind.dailyQuota;
+  }
+  final msg = extractGeminiErrorMessage(error).toLowerCase();
+  if (_dailyQuotaKeywords.any(msg.contains)) return true;
+  if (error is DioException && error.response?.statusCode == 429) {
+    final raw = error.response?.data?.toString().toLowerCase() ?? '';
+    if (_dailyQuotaKeywords.any(raw.contains)) return true;
+  }
+  return false;
+}
+
 bool isQuotaError(Object error) {
+  if (error is GeminiApiException) {
+    return error.isQuotaOrRateLimit;
+  }
+  if (error is DioException && error.response?.statusCode == 429) {
+    return true;
+  }
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   return _quotaKeywords.any(msg.contains);
 }
 
+bool isRateLimitError(Object error) =>
+    isQuotaError(error) && !isDailyQuotaError(error);
+
 bool isInvalidKeyError(Object error) {
+  if (error is GeminiApiException) {
+    return error.kind == GeminiErrorKind.invalidKey;
+  }
+  if (error is DioException) {
+    final status = error.response?.statusCode;
+    if (status == 401 || status == 403) return true;
+  }
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   return _invalidKeyKeywords.any(msg.contains);
 }
 
 bool isModelNotFoundError(Object error) {
+  if (error is GeminiApiException) {
+    return error.kind == GeminiErrorKind.modelUnavailable;
+  }
+  if (error is DioException && error.response?.statusCode == 404) {
+    return true;
+  }
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   return _modelNotFoundKeywords.any(msg.contains);
+}
+
+bool isNetworkError(Object error) {
+  if (error is GeminiApiException) {
+    return error.kind == GeminiErrorKind.network;
+  }
+  if (error is DioException) {
+    if (error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.sendTimeout) {
+      return true;
+    }
+  }
+  final msg = extractGeminiErrorMessage(error).toLowerCase();
+  return _networkKeywords.any(msg.contains);
 }
 
 bool isTransientError(Object error) {
@@ -101,6 +237,8 @@ bool isTransientError(Object error) {
         error.type == DioExceptionType.connectionError) {
       return true;
     }
+    final status = error.response?.statusCode ?? 0;
+    if (status >= 500 && status <= 504) return true;
   }
   final msg = extractGeminiErrorMessage(error).toLowerCase();
   return _transientKeywords.any(msg.contains);
@@ -113,4 +251,18 @@ bool isSchemaOrMediaResolutionArgError(Object error) {
       msg.contains('invalid_argument') ||
       msg.contains('media_resolution') ||
       msg.contains('mediaresolution');
+}
+
+/// Classifies any API/network error into a structured [GeminiErrorKind].
+GeminiErrorKind classifyGeminiError(Object error) {
+  if (error is GeminiApiException) return error.kind;
+  if (isDailyQuotaError(error)) return GeminiErrorKind.dailyQuota;
+  if (isQuotaError(error)) return GeminiErrorKind.rateLimit;
+  if (isInvalidKeyError(error)) return GeminiErrorKind.invalidKey;
+  if (isModelNotFoundError(error)) return GeminiErrorKind.modelUnavailable;
+  if (isNetworkError(error)) return GeminiErrorKind.network;
+  final msg = extractGeminiErrorMessage(error).toLowerCase();
+  if (_safetyKeywords.any(msg.contains)) return GeminiErrorKind.safetyBlocked;
+  if (isTransientError(error)) return GeminiErrorKind.serverError;
+  return GeminiErrorKind.unknown;
 }

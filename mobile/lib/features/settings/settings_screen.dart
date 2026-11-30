@@ -6,9 +6,11 @@ import '../../app/theme/app_theme.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/media/native_bridge.dart';
+import '../../core/quota/daily_quota_manager.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../shared/widgets/brand_icons.dart';
 import '../../shared/widgets/premium_widgets.dart';
+import '../../shared/widgets/studio_sheets.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -35,7 +37,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await ref.read(apiKeysProvider.notifier).addKeys(<String>[val]);
     _newKeyCtrl.clear();
     if (!mounted) return;
-    // Automatically run quick health check on newly added key
+    // Automatically run quick health check on newly added personal key
     await ref.read(apiKeysProvider.notifier).testSingleKey(val);
   }
 
@@ -111,17 +113,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _fetchLiveModels() async {
     final s = ref.read(appStringsProvider);
-    final keys = ref.read(apiKeysProvider).orderedForExecution();
-    if (keys.isEmpty) {
-      showStudioSnack(context, s.t('err_key_missing'), isError: true);
-      return;
-    }
+    final userKeys = ref.read(apiKeysProvider).orderedForExecution();
 
     setState(() => _fetchingModels = true);
     try {
-      final models = await ref
-          .read(geminiClientProvider)
-          .fetchLiveFreeTierModels(apiKeys: keys);
+      final List<String> models;
+      if (userKeys.isNotEmpty) {
+        models = await ref
+            .read(geminiClientProvider)
+            .fetchLiveFreeTierModels(apiKeys: userKeys);
+      } else {
+        models = await ref.read(cloudServiceProvider).fetchCloudModels();
+      }
       await ref.read(appSettingsProvider.notifier).setCachedModels(models);
       if (!mounted) return;
       showStudioSnack(
@@ -133,7 +136,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (mounted) {
         showStudioSnack(
           context,
-          e.toString().replaceFirst('Exception: ', ''),
+          userKeys.isNotEmpty
+              ? e.toString().replaceFirst('Exception: ', '')
+              : s.t('err_network'),
           isError: true,
         );
       }
@@ -153,35 +158,244 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final s = ref.watch(appStringsProvider);
     final settings = ref.watch(appSettingsProvider);
     final keysState = ref.watch(apiKeysProvider);
+    final quota = ref.watch(dailyQuotaProvider);
+    final usingPersonal = ref.watch(usingPersonalKeyProvider);
+
+    final now = DateTime.now().toUtc();
+    final nextResetLocal = PacificQuotaSchedule.nextResetLocal(now);
+    final remDur = PacificQuotaSchedule.timeUntilReset(now);
+    final resetTimeStr = PacificQuotaSchedule.formatLocalResetTime(
+      nextResetLocal,
+      lang: settings.language,
+    );
+    final remDurStr = PacificQuotaSchedule.formatRemainingDuration(
+      remDur,
+      lang: settings.language,
+    );
 
     return Scaffold(
       body: CustomScrollView(
-        physics: const BouncingScrollPhysics(),
         slivers: <Widget>[
           SliverAppBar(
             floating: true,
             snap: true,
-            toolbarHeight: 68,
-            backgroundColor: p.canvas.withValues(alpha: 0.92),
+            toolbarHeight: 66,
+            backgroundColor: p.canvas.withValues(alpha: 0.96),
             title: Row(
               children: <Widget>[
                 const AppLogoMark(size: 36),
                 const SizedBox(width: 10),
-                Text(
-                  s.t('settings_title'),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                Expanded(
+                  child: Text(
+                    s.t('settings_title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
                 ),
               ],
             ),
+            actions: <Widget>[
+              IconButton(
+                tooltip: s.t('updates_btn'),
+                onPressed: () => showFollowUpdatesSheet(context, s, ref: ref),
+                icon: Badge(
+                  isLabelVisible: ref.watch(availableUpdateProvider) != null,
+                  child: const Icon(Icons.system_update_rounded, size: 20),
+                ),
+              ),
+            ],
           ),
 
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 118),
             sliver: SliverList(
               delegate: SliverChildListDelegate(<Widget>[
-                // ===================== 1. Encrypted API Keys Vault =====================
+                // ===================== 0. Daily Quota & Active Mode Card =====================
+                StudioCard(
+                  padding: const EdgeInsets.all(15),
+                  borderColor: usingPersonal
+                      ? p.okBorder.withValues(alpha: 0.7)
+                      : (quota.isExhausted
+                          ? p.warnBorder.withValues(alpha: 0.75)
+                          : p.brandBlue.withValues(alpha: 0.4)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: usingPersonal
+                                  ? p.okSoft
+                                  : (quota.isExhausted
+                                      ? p.warnSoft
+                                      : p.primarySoft),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              usingPersonal
+                                  ? Icons.verified_rounded
+                                  : Icons.auto_awesome_rounded,
+                              size: 20,
+                              color: usingPersonal
+                                  ? p.ok
+                                  : (quota.isExhausted ? p.warn : p.brandBlue),
+                            ),
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  usingPersonal
+                                      ? s.t('quota_mode_personal_title')
+                                      : s.t('quota_mode_free_title'),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  usingPersonal
+                                      ? s.t('quota_mode_personal_desc')
+                                      : s.t(
+                                          'quota_mode_free_desc',
+                                          <String, Object?>{
+                                            'rem': quota.remaining,
+                                            'total': quota.dailyLimit,
+                                          },
+                                        ),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!usingPersonal)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: quota.isExhausted
+                                    ? p.warnSoft
+                                    : p.primarySoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${quota.remaining}/${quota.dailyLimit}',
+                                style: AppTheme.mono(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: quota.isExhausted
+                                      ? p.warnText
+                                      : p.primaryText,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (!usingPersonal) ...<Widget>[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: LinearProgressIndicator(
+                            value: quota.remaining / quota.dailyLimit,
+                            minHeight: 6,
+                            backgroundColor: p.surfaceSoft,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              quota.isExhausted ? p.warn : p.brandBlue,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: p.surfaceElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: p.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 15,
+                                  color: p.brandBlue,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    s.t('quota_reset_line', <String, Object?>{
+                                      'time': resetTimeStr,
+                                      'remaining': remDurStr,
+                                    }),
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              s.t('quota_reset_pacific_note'),
+                              style: TextStyle(
+                                fontSize: 10.8,
+                                color: p.textSecondary,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (keysState.hasUserKeys) ...<Widget>[
+                        const SizedBox(height: 6),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            s.t('quota_switch_personal'),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          value: settings.usePersonalKeys,
+                          onChanged: ref
+                              .read(appSettingsProvider.notifier)
+                              .setUsePersonalKeys,
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => showApiKeyGuideSheet(context, s),
+                        icon: const Icon(Icons.menu_book_rounded, size: 17),
+                        label: Text(s.t('quota_btn_guide')),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 14),
+
+                // ===================== 1. Personal Encrypted API Keys Vault =====================
                 StudioCard(
                   padding: const EdgeInsets.all(15),
                   child: Column(
@@ -221,39 +435,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // 4-Stat Health Summary Grid
-                      Row(
-                        children: <Widget>[
-                          _StatMiniTile(
-                            label: s.t('settings_summary_total'),
-                            value: '${keysState.totalCount}',
-                            color: p.textPrimary,
-                            bg: p.surfaceElevated,
+                      if (keysState.keys.isEmpty) ...<Widget>[
+                        Container(
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: p.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: p.border),
                           ),
-                          const SizedBox(width: 6),
-                          _StatMiniTile(
-                            label: s.t('settings_summary_ok'),
-                            value: '${keysState.workingCount}',
-                            color: p.okText,
-                            bg: p.okSoft,
+                          child: Text(
+                            s.t('settings_keys_empty_hint'),
+                            style: TextStyle(
+                              fontSize: 11.8,
+                              height: 1.45,
+                              color: p.textSecondary,
+                            ),
                           ),
-                          const SizedBox(width: 6),
-                          _StatMiniTile(
-                            label: s.t('settings_summary_quota'),
-                            value: '${keysState.quotaCount}',
-                            color: p.warnText,
-                            bg: p.warnSoft,
-                          ),
-                          const SizedBox(width: 6),
-                          _StatMiniTile(
-                            label: s.t('settings_summary_bad'),
-                            value: '${keysState.invalidCount}',
-                            color: p.dangerText,
-                            bg: p.dangerSoft,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
+                        ),
+                        const SizedBox(height: 10),
+                      ] else ...<Widget>[
+                        // 4-Stat Health Summary Grid (Personal Keys Only)
+                        Row(
+                          children: <Widget>[
+                            _StatMiniTile(
+                              label: s.t('settings_summary_total'),
+                              value: '${keysState.totalCount}',
+                              color: p.textPrimary,
+                              bg: p.surfaceElevated,
+                            ),
+                            const SizedBox(width: 6),
+                            _StatMiniTile(
+                              label: s.t('settings_summary_ok'),
+                              value: '${keysState.workingCount}',
+                              color: p.okText,
+                              bg: p.okSoft,
+                            ),
+                            const SizedBox(width: 6),
+                            _StatMiniTile(
+                              label: s.t('settings_summary_quota'),
+                              value: '${keysState.quotaCount}',
+                              color: p.warnText,
+                              bg: p.warnSoft,
+                            ),
+                            const SizedBox(width: 6),
+                            _StatMiniTile(
+                              label: s.t('settings_summary_bad'),
+                              value: '${keysState.invalidCount}',
+                              color: p.dangerText,
+                              bg: p.dangerSoft,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
 
                       // Quick Vault Actions Row
                       Wrap(
@@ -261,42 +495,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         runSpacing: 7,
                         children: <Widget>[
                           ActionChip(
-                            avatar: _testingAll
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Icon(
-                                    Icons.bolt_rounded,
-                                    size: 16,
-                                    color: p.brandBlue,
-                                  ),
-                            label: Text(s.t('settings_test_all')),
-                            onPressed: keysState.keys.isEmpty || _testingAll
-                                ? null
-                                : _testAll,
-                          ),
-                          ActionChip(
                             avatar: Icon(
-                              Icons.playlist_add_rounded,
+                              Icons.menu_book_rounded,
                               size: 16,
-                              color: p.brandViolet,
+                              color: p.brandCyan,
                             ),
-                            label: Text(s.t('settings_paste_bulk')),
-                            onPressed: _openBulkPasteSheet,
-                          ),
-                          ActionChip(
-                            avatar: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 16,
-                              color: p.danger,
-                            ),
-                            label: Text(s.t('settings_remove_invalid')),
-                            onPressed:
-                                keysState.keys.isEmpty ? null : _removeInvalid,
+                            label: Text(s.t('quota_btn_guide')),
+                            onPressed: () => showApiKeyGuideSheet(context, s),
                           ),
                           ActionChip(
                             avatar: Icon(
@@ -308,11 +513,48 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             onPressed: () =>
                                 NativeAndroidBridge.openUrl(aiStudioApiKeyUrl),
                           ),
+                          ActionChip(
+                            avatar: Icon(
+                              Icons.playlist_add_rounded,
+                              size: 16,
+                              color: p.brandViolet,
+                            ),
+                            label: Text(s.t('settings_paste_bulk')),
+                            onPressed: _openBulkPasteSheet,
+                          ),
+                          if (keysState.keys.isNotEmpty) ...<Widget>[
+                            ActionChip(
+                              avatar: _testingAll
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.bolt_rounded,
+                                      size: 16,
+                                      color: p.brandBlue,
+                                    ),
+                              label: Text(s.t('settings_test_all')),
+                              onPressed: _testingAll ? null : _testAll,
+                            ),
+                            ActionChip(
+                              avatar: Icon(
+                                Icons.delete_outline_rounded,
+                                size: 16,
+                                color: p.danger,
+                              ),
+                              label: Text(s.t('settings_remove_invalid')),
+                              onPressed: _removeInvalid,
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 12),
 
-                      // Keys List
+                      // Personal Keys List (Built-in app keys NEVER appear here)
                       ...List<Widget>.generate(keysState.keys.length, (i) {
                         final key = keysState.keys[i];
                         final info = keysState.statuses[key] ??
@@ -351,7 +593,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         );
                       }),
 
-                      // Add Single Key Input
+                      // Add Single Personal Key Input
                       Row(
                         children: <Widget>[
                           Expanded(
@@ -592,7 +834,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                           ButtonSegment<ThemeMode>(
                             value: ThemeMode.light,
-                            icon: const Icon(Icons.light_mode_rounded, size: 15),
+                            icon:
+                                const Icon(Icons.light_mode_rounded, size: 15),
                             label: Text(
                               s.t('theme_light'),
                               style: const TextStyle(fontSize: 11.5),
@@ -669,7 +912,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                 const SizedBox(height: 14),
 
-                // ===================== 4. About & ByteAhmed Developer Card =====================
+                // ===================== 4. About, Updates & ByteAhmed Developer Card =====================
                 StudioCard(
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -728,6 +971,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Dedicated Prominent Follow Updates Button (In-App + Website + WhatsApp Channel)
+                      AuroraCtaButton(
+                        label: s.t('updates_btn'),
+                        icon: Icons.system_update_rounded,
+                        height: 48,
+                        hapticsEnabled: settings.hapticsEnabled,
+                        onPressed: () =>
+                            showFollowUpdatesSheet(context, s, ref: ref),
                       ),
                       const SizedBox(height: 14),
                       const Divider(),
@@ -807,7 +1061,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // 4 Official Branded Buttons
+                      // Official YouTube Channel + 4 Branded Buttons
+                      _BrandChannelBtn(
+                        label: s.t('about_btn_youtube'),
+                        color: const Color(0xFFDC2626),
+                        icon: const BrandSocialIcon.youtube(size: 19),
+                        onTap: () =>
+                            NativeAndroidBridge.openUrl(devYoutubeUrl),
+                      ),
+                      const SizedBox(height: 8),
                       Row(
                         children: <Widget>[
                           Expanded(

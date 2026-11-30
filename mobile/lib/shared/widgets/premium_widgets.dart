@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -181,86 +180,82 @@ class _AiVisionScanOverlayState extends State<AiVisionScanOverlay>
   Widget build(BuildContext context) {
     final p = context.palette;
     return Positioned.fill(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Container(color: const Color(0x66090D16)),
-            AnimatedBuilder(
-              animation: _ctrl,
-              builder: (context, _) {
-                final y = _ctrl.value;
-                return FractionallySizedBox(
-                  alignment: Alignment(0, (y * 2) - 1),
-                  heightFactor: 0.16,
-                  widthFactor: 1,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: <Color>[
-                          p.brandCyan.withValues(alpha: 0.0),
-                          p.brandCyan.withValues(alpha: 0.35),
-                          p.brandViolet.withValues(alpha: 0.85),
-                          p.brandCyan.withValues(alpha: 0.0),
-                        ],
-                        stops: const <double>[0.0, 0.45, 0.52, 1.0],
+      child: RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              Container(color: const Color(0x66090D16)),
+              AnimatedBuilder(
+                animation: _ctrl,
+                builder: (context, _) {
+                  final y = _ctrl.value;
+                  return FractionallySizedBox(
+                    alignment: Alignment(0, (y * 2) - 1),
+                    heightFactor: 0.16,
+                    widthFactor: 1,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: <Color>[
+                            p.brandCyan.withValues(alpha: 0.0),
+                            p.brandCyan.withValues(alpha: 0.35),
+                            p.brandViolet.withValues(alpha: 0.85),
+                            p.brandCyan.withValues(alpha: 0.0),
+                          ],
+                          stops: const <double>[0.0, 0.45, 0.52, 1.0],
+                        ),
                       ),
+                    ),
+                  );
+                },
+              ),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE60F172A),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: p.brandCyan.withValues(alpha: 0.55),
                     ),
                   ),
-                );
-              },
-            ),
-            Center(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xCC0F172A),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: p.brandCyan.withValues(alpha: 0.55),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: p.brandCyan,
+                        ),
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: p.brandCyan,
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          widget.statusText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            widget.statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -352,85 +347,81 @@ class FloatingGlassNavBar extends StatelessWidget {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset > 0 ? bottomInset + 6 : 14),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            height: 66,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: p.navGlass,
-              borderRadius: BorderRadius.circular(26),
-              border: Border.all(color: p.borderStrong.withValues(alpha: 0.65)),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.22),
-                  blurRadius: 24,
-                  offset: const Offset(0, 10),
-                ),
-              ],
-            ),
-            child: Row(
-              children: List<Widget>.generate(items.length, (index) {
-                final item = items[index];
-                final selected = index == currentIndex;
-                return Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (index != currentIndex && hapticsEnabled) {
-                        HapticFeedback.selectionClick();
-                      }
-                      onTap(index);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 230),
-                      curve: Curves.easeOutCubic,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        gradient: selected
-                            ? LinearGradient(
-                                colors: <Color>[
-                                  p.brandViolet.withValues(alpha: 0.22),
-                                  p.brandBlue.withValues(alpha: 0.22),
-                                ],
-                              )
-                            : null,
-                        border: selected
-                            ? Border.all(
-                                color: p.brandBlue.withValues(alpha: 0.45),
-                              )
-                            : null,
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Icon(
-                            selected ? item.activeIcon : item.icon,
-                            size: 22,
-                            color: selected ? p.brandBlue : p.textSecondary,
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        bottomInset > 0 ? bottomInset + 6 : 14,
+      ),
+      child: RepaintBoundary(
+        child: Container(
+          height: 64,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: p.navGlass,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: p.borderStrong.withValues(alpha: 0.65)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.18),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: List<Widget>.generate(items.length, (index) {
+              final item = items[index];
+              final selected = index == currentIndex;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (index != currentIndex && hapticsEnabled) {
+                      HapticFeedback.selectionClick();
+                    }
+                    onTap(index);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      color: selected
+                          ? p.brandBlue.withValues(alpha: 0.18)
+                          : Colors.transparent,
+                      border: selected
+                          ? Border.all(
+                              color: p.brandBlue.withValues(alpha: 0.45),
+                            )
+                          : null,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Icon(
+                          selected ? item.activeIcon : item.icon,
+                          size: 22,
+                          color: selected ? p.brandBlue : p.textSecondary,
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight:
+                                selected ? FontWeight.w800 : FontWeight.w600,
+                            color: selected ? p.textPrimary : p.textSecondary,
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight:
-                                  selected ? FontWeight.w800 : FontWeight.w600,
-                              color: selected ? p.textPrimary : p.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                );
-              }),
-            ),
+                ),
+              );
+            }),
           ),
         ),
       ),

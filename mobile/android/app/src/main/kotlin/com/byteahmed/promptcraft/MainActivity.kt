@@ -1,13 +1,21 @@
 package com.byteahmed.promptcraft
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -36,6 +44,29 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "getDeviceInfo" -> {
+                        val manufacturer = (Build.MANUFACTURER ?: "").trim()
+                        val model = (Build.MODEL ?: "").trim()
+                        val fullModel = if (model.lowercase().startsWith(manufacturer.lowercase())) {
+                            model
+                        } else {
+                            "$manufacturer $model".trim()
+                        }
+                        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                        result.success(
+                            mapOf(
+                                "model" to fullModel,
+                                "sdkInt" to Build.VERSION.SDK_INT,
+                                "abi" to abi,
+                            ),
+                        )
+                    }
+
+                    "installApk" -> {
+                        val path = call.argument<String>("path")?.trim().orEmpty()
+                        result.success(installDownloadedApk(path))
+                    }
+
                     "launchGeminiApp" -> {
                         try {
                             val launchIntent =
@@ -52,9 +83,152 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "openGeminiWithPrompt" -> {
+                        val prompt = call.argument<String>("prompt")?.trim().orEmpty()
+                        val toastPrefilled = call.argument<String>("toastPrefilled").orEmpty()
+                        val toastFallback = call.argument<String>("toastFallback").orEmpty()
+                        val outcome = openGeminiWithPrompt(prompt, toastPrefilled, toastFallback)
+                        result.success(outcome)
+                    }
+
+                    "showNativeToast" -> {
+                        val msg = call.argument<String>("message").orEmpty()
+                        if (msg.isNotEmpty()) {
+                            showToast(msg)
+                        }
+                        result.success(null)
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun installDownloadedApk(filePath: String): String {
+        if (filePath.isEmpty()) return "failed"
+        val apkFile = File(filePath)
+        if (!apkFile.exists() || apkFile.length() <= 0L) return "failed"
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+                return "permission_required"
+            }
+
+            val authority = "$packageName.promptgemini.updater_provider"
+            val apkUri = FileProvider.getUriForFile(this, authority, apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            "started"
+        } catch (_: Exception) {
+            "failed"
+        }
+    }
+
+    private fun canResolve(intent: Intent): Boolean {
+        return try {
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.resolveActivity(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            resolved != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun copyToClipboard(text: String) {
+        if (text.isEmpty()) return
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Prompt Gemini", text))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showToast(message: String) {
+        if (message.isEmpty()) return
+        runOnUiThread {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openGeminiWithPrompt(
+        prompt: String,
+        toastPrefilled: String,
+        toastFallback: String,
+    ): String {
+        copyToClipboard(prompt)
+
+        // 1. Direct text handoff to Google Gemini app via ACTION_SEND (prefills input directly)
+        if (prompt.isNotEmpty()) {
+            try {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage(GEMINI_PACKAGE)
+                    putExtra(Intent.EXTRA_TEXT, prompt)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (canResolve(sendIntent)) {
+                    startActivity(sendIntent)
+                    showToast(toastPrefilled)
+                    return "app_prefilled"
+                }
+            } catch (_: Exception) {
+            }
+
+            // 2. Secondary handoff via ACTION_PROCESS_TEXT targeting Gemini
+            try {
+                val processIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                    type = "text/plain"
+                    setPackage(GEMINI_PACKAGE)
+                    putExtra(Intent.EXTRA_PROCESS_TEXT, prompt)
+                    putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (canResolve(processIntent)) {
+                    startActivity(processIntent)
+                    showToast(toastPrefilled)
+                    return "app_prefilled"
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. Direct app launch fallback (prompt already copied to clipboard)
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(GEMINI_PACKAGE)
+            if (launchIntent != null) {
+                if (prompt.isNotEmpty()) {
+                    launchIntent.putExtra(Intent.EXTRA_TEXT, prompt)
+                }
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(launchIntent)
+                showToast(toastFallback)
+                return "app_clipboard"
+            }
+        } catch (_: Exception) {
+        }
+
+        // 4. Gemini app not installed -> let Flutter open Gemini web cleanly
+        return "web"
     }
 
     private fun readClipboardImage(): Map<String, Any>? {

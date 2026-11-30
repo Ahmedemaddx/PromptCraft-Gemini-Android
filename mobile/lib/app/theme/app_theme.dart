@@ -3,14 +3,15 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'app_palette.dart';
 
-/// Builds Flagship Material 3 Expressive themes for Arabic & English with optional Material You.
+/// Builds Lightweight Material 3 themes for Arabic & English with smooth GPU performance.
 class AppTheme {
   static TextStyle mono({
     double fontSize = 12,
     FontWeight fontWeight = FontWeight.w600,
     Color? color,
   }) {
-    return GoogleFonts.jetBrainsMono(
+    return TextStyle(
+      fontFamily: 'monospace',
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
@@ -69,7 +70,7 @@ class AppTheme {
       colorScheme: colorScheme,
       scaffoldBackgroundColor: palette.canvas,
       textTheme: textTheme,
-      splashFactory: InkSparkle.splashFactory,
+      splashFactory: InkRipple.splashFactory,
       extensions: <ThemeExtension<dynamic>>[palette],
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,

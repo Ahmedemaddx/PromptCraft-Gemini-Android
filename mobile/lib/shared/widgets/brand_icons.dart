@@ -31,6 +31,8 @@ class AppLogoMark extends StatelessWidget {
       child: Image.asset(
         'assets/branding/logo.png',
         fit: BoxFit.contain,
+        cacheWidth: (size * 3).round(),
+        filterQuality: FilterQuality.medium,
         errorBuilder: (_, __, ___) => Icon(
           Icons.auto_awesome_rounded,
           size: size * 0.56,
@@ -51,6 +53,8 @@ class BrandSocialIcon extends StatelessWidget {
       : _kind = _SocialKind.telegram;
   const BrandSocialIcon.website({super.key, this.size = 20, this.color = Colors.white})
       : _kind = _SocialKind.website;
+  const BrandSocialIcon.youtube({super.key, this.size = 20, this.color = Colors.white})
+      : _kind = _SocialKind.youtube;
 
   final double size;
   final Color color;
@@ -65,7 +69,7 @@ class BrandSocialIcon extends StatelessWidget {
   }
 }
 
-enum _SocialKind { facebook, whatsapp, telegram, website }
+enum _SocialKind { facebook, whatsapp, telegram, website, youtube }
 
 class _SocialPainter extends CustomPainter {
   const _SocialPainter({required this.kind, required this.color});
@@ -169,6 +173,25 @@ class _SocialPainter extends CustomPainter {
           ..cubicTo(28.6, 6.3, 28.1, 5.9, 27.5, 6.2)
           ..close();
         canvas.drawPath(plane, Paint()..color = color);
+        break;
+
+      case _SocialKind.youtube:
+        final boxPaint = Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2
+          ..strokeJoin = StrokeJoin.round;
+        final rect = RRect.fromRectAndRadius(
+          const Rect.fromLTWH(3.2, 7.2, 25.6, 17.6),
+          const Radius.circular(5.2),
+        );
+        canvas.drawRRect(rect, boxPaint);
+        final play = Path()
+          ..moveTo(13.2, 11.8)
+          ..lineTo(20.6, 16.0)
+          ..lineTo(13.2, 20.2)
+          ..close();
+        canvas.drawPath(play, Paint()..color = color);
         break;
     }
 

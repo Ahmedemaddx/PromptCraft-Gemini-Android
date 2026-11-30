@@ -1,4 +1,6 @@
 /// Riverpod 3 Controller for Tab 2 — Put Yourself in Any Photo (Identity Studio).
+/// - Personal API Keys: direct private calls to Google Gemini REST API
+/// - App Free Quota (4 images/day): secure Cloudflare Worker proxy with hidden server keys
 library;
 
 import 'package:dio/dio.dart';
@@ -7,8 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/gemini/error_classifier.dart';
 import '../../core/gemini/gemini_api_client.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/media/media_service.dart';
+import '../../core/quota/daily_quota_manager.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../core/storage/history_database.dart';
 
@@ -25,6 +30,7 @@ class IdentityStudioState {
     this.statusStep = '',
     this.infoMessage,
     this.errorMessage,
+    this.suggestionReason,
     this.lastEventId = 0,
   });
 
@@ -38,6 +44,7 @@ class IdentityStudioState {
   final String statusStep;
   final String? infoMessage;
   final String? errorMessage;
+  final OwnKeySuggestionReason? suggestionReason;
   final int lastEventId;
 
   IdentityStudioState copyWith({
@@ -55,6 +62,8 @@ class IdentityStudioState {
     bool clearInfo = false,
     String? errorMessage,
     bool clearError = false,
+    OwnKeySuggestionReason? suggestionReason,
+    bool clearSuggestion = false,
     int? lastEventId,
   }) {
     return IdentityStudioState(
@@ -68,6 +77,9 @@ class IdentityStudioState {
       statusStep: statusStep ?? this.statusStep,
       infoMessage: clearInfo ? null : (infoMessage ?? this.infoMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      suggestionReason: clearSuggestion
+          ? null
+          : (suggestionReason ?? this.suggestionReason),
       lastEventId: lastEventId ?? this.lastEventId,
     );
   }
@@ -85,11 +97,19 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
   }
 
   void setUserImage(LoadedImage img) {
-    state = state.copyWith(userImage: img, clearError: true);
+    state = state.copyWith(
+      userImage: img,
+      clearError: true,
+      clearSuggestion: true,
+    );
   }
 
   void setTargetImage(LoadedImage img) {
-    state = state.copyWith(targetImage: img, clearError: true);
+    state = state.copyWith(
+      targetImage: img,
+      clearError: true,
+      clearSuggestion: true,
+    );
   }
 
   void clearUserImage() => state = state.copyWith(clearUser: true);
@@ -125,6 +145,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
       finalPrompt: entry.prompt,
       identityLockNotes: entry.identityNotes,
       clearError: true,
+      clearSuggestion: true,
     );
     Clipboard.setData(ClipboardData(text: entry.prompt));
   }
@@ -144,14 +165,17 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
   Future<void> saveCurrentAsDefaultPortrait() async {
     final img = state.userImage;
     if (img == null) return;
-    final opt = await ref
-        .read(mediaServiceProvider)
-        .optimizeForApi(img, maxDim: 1600);
+    final opt = await ref.read(mediaServiceProvider).optimizeForApi(
+          img,
+          maxDim: 1280,
+          maxBytes: maxApiImageBytes,
+        );
     await ref.read(savedPortraitProvider.notifier).save(opt.bytes);
     if (!ref.mounted) return;
     final s = ref.read(appStringsProvider);
     state = state.copyWith(
       infoMessage: s.t('id_portrait_saved'),
+      clearSuggestion: true,
       lastEventId: state.lastEventId + 1,
     );
   }
@@ -167,6 +191,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
         isRunning: false,
         statusStep: '',
         infoMessage: s.t('status_cancelled'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
     }
@@ -177,6 +202,59 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
     state = const IdentityStudioState();
   }
 
+  ({String message, OwnKeySuggestionReason? suggestion}) _mapApiFailure(
+    Object error,
+    AppStrings s, {
+    required bool usedCloudProxy,
+  }) {
+    final kind = classifyGeminiError(error);
+    return switch (kind) {
+      GeminiErrorKind.appDailyLimit => (
+          message: s.t('suggest_limit_title'),
+          suggestion: OwnKeySuggestionReason.appDailyLimitReached,
+        ),
+      GeminiErrorKind.dailyQuota => (
+          message: s.t('suggest_daily_title'),
+          suggestion: OwnKeySuggestionReason.apiDailyQuota,
+        ),
+      GeminiErrorKind.rateLimit => (
+          message: s.t('suggest_rate_title'),
+          suggestion: OwnKeySuggestionReason.apiRateLimit,
+        ),
+      GeminiErrorKind.cloudNotConfigured => (
+          message: s.t('err_cloud_not_ready'),
+          suggestion: OwnKeySuggestionReason.serviceBusy,
+        ),
+      GeminiErrorKind.invalidKey => usedCloudProxy
+          ? (
+              message: s.t('suggest_busy_title'),
+              suggestion: OwnKeySuggestionReason.serviceBusy,
+            )
+          : (
+              message: s.t('err_personal_key_invalid'),
+              suggestion: null,
+            ),
+      GeminiErrorKind.network => (
+          message: s.t('err_network'),
+          suggestion: null,
+        ),
+      GeminiErrorKind.serverError => (
+          message: s.t('err_server'),
+          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+        ),
+      GeminiErrorKind.safetyBlocked => (
+          message: s.t('err_safety'),
+          suggestion: null,
+        ),
+      _ => (
+          message: usedCloudProxy
+              ? s.t('suggest_busy_body')
+              : extractGeminiErrorMessage(error),
+          suggestion: usedCloudProxy ? OwnKeySuggestionReason.serviceBusy : null,
+        ),
+    };
+  }
+
   Future<bool> generateFusion() async {
     final s = ref.read(appStringsProvider);
     final userImg = state.userImage;
@@ -185,21 +263,37 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
     if (userImg == null || targetImg == null) {
       state = state.copyWith(
         errorMessage: s.t('id_need_both'),
-        lastEventId: state.lastEventId + 1,
-      );
-      return false;
-    }
-
-    final orderedKeys = ref.read(apiKeysProvider).orderedForExecution();
-    if (orderedKeys.isEmpty) {
-      state = state.copyWith(
-        errorMessage: s.t('err_key_missing'),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return false;
     }
 
     final settings = ref.read(appSettingsProvider);
+    final userKeysState = ref.read(apiKeysProvider);
+    final usePersonal = userKeysState.hasUserKeys && settings.usePersonalKeys;
+    final cloud = ref.read(cloudServiceProvider);
+
+    if (!usePersonal) {
+      final quota = ref.read(dailyQuotaProvider.notifier).refreshIfDayChanged();
+      if (quota.isExhausted) {
+        state = state.copyWith(
+          errorMessage: s.t('suggest_limit_title'),
+          suggestionReason: OwnKeySuggestionReason.appDailyLimitReached,
+          lastEventId: state.lastEventId + 1,
+        );
+        return false;
+      }
+      if (!cloud.isConfigured) {
+        state = state.copyWith(
+          errorMessage: s.t('err_cloud_not_ready'),
+          suggestionReason: OwnKeySuggestionReason.serviceBusy,
+          lastEventId: state.lastEventId + 1,
+        );
+        return false;
+      }
+    }
+
     _cancelToken?.cancel();
     final token = CancelToken();
     _cancelToken = token;
@@ -209,68 +303,104 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
       statusStep: s.t('optimizing_step'),
       clearError: true,
       clearInfo: true,
+      clearSuggestion: true,
     );
 
     try {
       final media = ref.read(mediaServiceProvider);
-      // Match desktop: User portrait at 2048px for max facial fidelity, target at 1600px
-      final optPair = await Future.wait<OptimizedApiImage>(<Future<OptimizedApiImage>>[
-        media.optimizeForApi(userImg, maxDim: 2048),
-        media.optimizeForApi(targetImg, maxDim: 1600),
+      final optPair =
+          await Future.wait<OptimizedApiImage>(<Future<OptimizedApiImage>>[
+        media.optimizeForApi(userImg, maxDim: 1280, maxBytes: maxApiImageBytes),
+        media.optimizeForApi(
+          targetImg,
+          maxDim: 1280,
+          maxBytes: maxApiImageBytes,
+        ),
       ]);
       if (token.isCancelled || !ref.mounted) return false;
 
       state = state.copyWith(
-        statusStep: s.t('id_analyzing', <String, Object?>{'model': settings.model}),
+        statusStep:
+            s.t('id_analyzing', <String, Object?>{'model': settings.model}),
       );
 
-      final res = await ref.read(geminiClientProvider).generateIdentityFusionPrompt(
-            apiKeys: orderedKeys,
-            visionModel: settings.model,
-            userOptBytes: optPair[0].bytes,
-            userMime: optPair[0].mime,
-            targetOptBytes: optPair[1].bytes,
-            targetMime: optPair[1].mime,
-            targetOrigWidth: optPair[1].origWidth,
-            targetOrigHeight: optPair[1].origHeight,
-            transferMode: state.transferMode,
-            extraInstructions: state.extraInstructions,
-            cancelToken: token,
-            onKeyRotated: (skippedIdx, nextIdx, reason) {
-              if (skippedIdx >= 0 && skippedIdx < orderedKeys.length) {
-                ref.read(apiKeysProvider.notifier).updateHealth(
-                      orderedKeys[skippedIdx],
-                      reason == 'quota' ? ApiKeyHealth.quota : ApiKeyHealth.invalid,
-                    );
-              }
-              if (ref.mounted) {
-                state = state.copyWith(
-                  statusStep: s.t('status_key_rotated', <String, Object?>{
-                    'skipped': skippedIdx + 1,
-                    'new': nextIdx + 1,
-                    'reason': reason,
-                  }),
-                );
-              }
-            },
-            onModelFallback: (oldM, newM) {
-              ref.read(appSettingsProvider.notifier).setModel(newM);
-              if (ref.mounted) {
-                state = state.copyWith(
-                  statusStep: s.t('status_model_fallback', <String, Object?>{
-                    'old': oldM,
-                    'new': newM,
-                  }),
-                );
-              }
-            },
-          );
-
-      if (!ref.mounted) return false;
-      if (res.usedKeyIndex >= 0 && res.usedKeyIndex < orderedKeys.length) {
-        ref
-            .read(apiKeysProvider.notifier)
-            .updateHealth(orderedKeys[res.usedKeyIndex], ApiKeyHealth.working);
+      late final IdentityFusionResult res;
+      if (usePersonal) {
+        final personalKeys = userKeysState.orderedForExecution();
+        res = await ref.read(geminiClientProvider).generateIdentityFusionPrompt(
+              apiKeys: personalKeys,
+              visionModel: settings.model,
+              userOptBytes: optPair[0].bytes,
+              userMime: optPair[0].mime,
+              targetOptBytes: optPair[1].bytes,
+              targetMime: optPair[1].mime,
+              targetOrigWidth: optPair[1].origWidth,
+              targetOrigHeight: optPair[1].origHeight,
+              transferMode: state.transferMode,
+              extraInstructions: state.extraInstructions,
+              cancelToken: token,
+              onKeyRotated: (skippedIdx, nextIdx, reason) {
+                if (skippedIdx >= 0 && skippedIdx < personalKeys.length) {
+                  ref.read(apiKeysProvider.notifier).updateHealth(
+                        personalKeys[skippedIdx],
+                        reason == 'quota'
+                            ? ApiKeyHealth.quota
+                            : ApiKeyHealth.invalid,
+                      );
+                }
+                if (ref.mounted) {
+                  state = state.copyWith(
+                    statusStep: s.t('status_key_rotated', <String, Object?>{
+                      'skipped': skippedIdx + 1,
+                      'new': nextIdx + 1,
+                      'reason': reason,
+                    }),
+                  );
+                }
+              },
+              onModelFallback: (oldM, newM) {
+                ref.read(appSettingsProvider.notifier).setModel(newM);
+                if (ref.mounted) {
+                  state = state.copyWith(
+                    statusStep: s.t('status_model_fallback', <String, Object?>{
+                      'old': oldM,
+                      'new': newM,
+                    }),
+                  );
+                }
+              },
+            );
+        if (!ref.mounted) return false;
+        if (res.usedKeyIndex >= 0 && res.usedKeyIndex < personalKeys.length) {
+          ref
+              .read(apiKeysProvider.notifier)
+              .updateHealth(personalKeys[res.usedKeyIndex], ApiKeyHealth.working);
+        }
+        cloud.sendTelemetry(event: 'fusion', usesPersonalKey: true);
+      } else {
+        final deviceId = await cloud.getDeviceId();
+        res = await ref.read(geminiClientProvider).generateIdentityFusionViaCloud(
+              proxyBaseUrl: cloud.workerBaseUrl,
+              deviceId: deviceId,
+              visionModel: settings.model,
+              userOptBytes: optPair[0].bytes,
+              userMime: optPair[0].mime,
+              targetOptBytes: optPair[1].bytes,
+              targetMime: optPair[1].mime,
+              targetOrigWidth: optPair[1].origWidth,
+              targetOrigHeight: optPair[1].origHeight,
+              transferMode: state.transferMode,
+              extraInstructions: state.extraInstructions,
+              cancelToken: token,
+            );
+        if (!ref.mounted) return false;
+        if (res.serverQuota != null) {
+          await ref
+              .read(dailyQuotaProvider.notifier)
+              .syncFromServer(res.serverQuota!);
+        } else {
+          await ref.read(dailyQuotaProvider.notifier).consumeOne();
+        }
       }
 
       if (settings.autoCopy && res.finalPrompt.isNotEmpty) {
@@ -280,7 +410,6 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
         HapticFeedback.heavyImpact();
       }
 
-      // Save into SQLite History as a Fusion item (using target thumbnail)
       await ref.read(historyProvider.notifier).addEntry(
             prompt: res.finalPrompt,
             kind: 'fusion',
@@ -288,7 +417,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
             platform: TargetPlatformPreset.geminiApp.id,
             model: res.visionModel,
             identityNotes: res.identityLockNotes,
-            sourceImageBytes: targetImg.bytes,
+            sourceImageBytes: optPair[1].bytes,
           );
 
       state = state.copyWith(
@@ -300,6 +429,7 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
           settings.autoCopy ? 'id_done_copied' : 'id_done_prompt',
           <String, Object?>{'model': res.visionModel},
         ),
+        clearSuggestion: true,
         lastEventId: state.lastEventId + 1,
       );
       return true;
@@ -307,10 +437,13 @@ class IdentityStudioNotifier extends Notifier<IdentityStudioState> {
       return false;
     } catch (e) {
       if (!ref.mounted) return false;
+      final mapped = _mapApiFailure(e, s, usedCloudProxy: !usePersonal);
       state = state.copyWith(
         isRunning: false,
         statusStep: '',
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: mapped.message,
+        suggestionReason: mapped.suggestion,
+        clearSuggestion: mapped.suggestion == null,
         lastEventId: state.lastEventId + 1,
       );
       return false;
