@@ -8,6 +8,7 @@ import 'package:promptcraft_mobile/core/constants/app_constants.dart';
 import 'package:promptcraft_mobile/core/gemini/error_classifier.dart';
 import 'package:promptcraft_mobile/core/gemini/gemini_api_client.dart';
 import 'package:promptcraft_mobile/core/media/media_service.dart';
+import 'package:promptcraft_mobile/core/network/resilient_http.dart';
 import 'package:promptcraft_mobile/core/quota/daily_quota_manager.dart';
 
 class _FakeCloudAdapter implements HttpClientAdapter {
@@ -274,6 +275,36 @@ void main() {
 
       expect(calls, 0);
       expect(res.bytes.length, 180 * 1024);
+    });
+  });
+
+  group('Resilient HTTP & Network Cause Diagnostics', () {
+    test('classifies SSL/badCertificate DioException cleanly as network error', () {
+      final sslErr = DioException(
+        requestOptions: RequestOptions(path: 'https://example.workers.dev'),
+        type: DioExceptionType.badCertificate,
+        message: 'HandshakeException: CERTIFICATE_VERIFY_FAILED',
+      );
+      expect(classifyGeminiError(sslErr), GeminiErrorKind.network);
+      expect(
+        extractNetworkCauseHint(sslErr, isArabic: true),
+        contains('SSL'),
+      );
+      expect(
+        extractNetworkCauseHint(sslErr, isArabic: false),
+        contains('SSL'),
+      );
+    });
+
+    test('diagnoses DNS and Timeout errors clearly in Arabic and English', () {
+      expect(
+        extractNetworkCauseHint('SocketException: Failed host lookup', isArabic: true),
+        contains('DNS'),
+      );
+      expect(
+        extractNetworkCauseHint('Connection timed out', isArabic: false),
+        contains('timed out'),
+      );
     });
   });
 }

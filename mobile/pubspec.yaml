@@ -3,7 +3,7 @@ description: >-
   Prompt Gemini — Lightweight AI Image-to-Prompt & 1:1 Biometric Identity Fusion
   Studio exclusively tailored for Google Gemini (Engineered by Eng. Ahmed Emad — ByteAhmed).
 publish_to: 'none'
-version: 2.1.0+2
+version: 2.1.1+3
 
 environment:
   sdk: '>=3.6.0 <4.0.0'

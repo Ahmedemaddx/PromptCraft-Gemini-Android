@@ -105,13 +105,20 @@ const List<String> _modelNotFoundKeywords = <String>[
 const List<String> _networkKeywords = <String>[
   'socketexception',
   'failed host lookup',
+  'unknownhostexception',
   'network is unreachable',
   'connection refused',
   'connection reset',
   'connection closed',
+  'connection abort',
+  'broken pipe',
   'handshakeexception',
+  'sslhandshakeexception',
+  'certificate_verify_failed',
+  'certpathvalidatorexception',
   'no address associated',
   'connection error',
+  'badcertificate',
 ];
 
 const List<String> _transientKeywords = <String>[
@@ -158,7 +165,14 @@ String extractGeminiErrorMessage(Object error) {
     if (status != null) {
       return 'HTTP $status: ${error.message ?? error.type.name}';
     }
-    return error.message ?? error.toString();
+    final parts = <String>[
+      if (error.message != null && error.message!.trim().isNotEmpty)
+        error.message!.trim(),
+      if (error.error != null &&
+          !((error.message ?? '').contains(error.error.toString())))
+        error.error.toString(),
+    ];
+    return parts.isEmpty ? error.toString() : parts.join(' · ');
   }
   return error.toString();
 }
@@ -221,7 +235,8 @@ bool isNetworkError(Object error) {
     if (error.type == DioExceptionType.connectionError ||
         error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
-        error.type == DioExceptionType.sendTimeout) {
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.badCertificate) {
       return true;
     }
   }

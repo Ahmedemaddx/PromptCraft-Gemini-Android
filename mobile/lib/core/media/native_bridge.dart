@@ -1,14 +1,10 @@
 /// Native Android Platform Channel Bridge + Direct Gemini Prompt Launcher +
-/// Share Sheet & External URL Helpers.
+/// Native OS HTTPS Fallback + Share Sheet & External URL Helpers.
 library;
 
 import 'dart:io';
-import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -26,6 +22,21 @@ enum ApkInstallOutcome {
   started,
   permissionRequired,
   failed,
+}
+
+/// Result of a native Android `HttpURLConnection` fallback request.
+class NativeHttpResponse {
+  const NativeHttpResponse({
+    this.statusCode,
+    this.body = '',
+    this.error,
+  });
+
+  final int? statusCode;
+  final String body;
+  final String? error;
+
+  bool get hasHttpResponse => statusCode != null && error == null;
 }
 
 class NativeAndroidBridge {
@@ -50,6 +61,48 @@ class NativeAndroidBridge {
       }
     } catch (_) {}
     return (model: '', sdkInt: 0, abi: 'arm64-v8a');
+  }
+
+  /// Performs an HTTPS/HTTP request using Android's native `HttpURLConnection`
+  /// on a background thread (respects carrier APN proxies, VPNs, Android Private DNS,
+  /// and native Conscrypt TLS on older 32-bit Android phones).
+  static Future<NativeHttpResponse> nativeHttpRequest({
+    required String method,
+    required String url,
+    Map<String, String> headers = const <String, String>{},
+    String? body,
+    int timeoutMs = 60000,
+  }) async {
+    if (!Platform.isAndroid) {
+      return const NativeHttpResponse(error: 'Not Android');
+    }
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'nativeHttpRequest',
+        <String, Object?>{
+          'method': method.toUpperCase(),
+          'url': url,
+          'headers': headers,
+          'body': body,
+          'timeoutMs': timeoutMs,
+        },
+      );
+      if (map == null) {
+        return const NativeHttpResponse(error: 'Null native HTTP response');
+      }
+      final err = map['error']?.toString();
+      if (err != null && err.isNotEmpty) {
+        return NativeHttpResponse(error: err);
+      }
+      final rawCode = map['statusCode'];
+      final code = rawCode is int ? rawCode : int.tryParse('$rawCode');
+      return NativeHttpResponse(
+        statusCode: code,
+        body: map['body']?.toString() ?? '',
+      );
+    } catch (e) {
+      return NativeHttpResponse(error: e.toString());
+    }
   }
 
   /// Launches Android's native Package Installer for a downloaded update APK.
@@ -181,26 +234,6 @@ class NativeAndroidBridge {
       ShareParams(
         text: clean,
         subject: 'Prompt Gemini',
-      ),
-    );
-  }
-
-  /// Writes a `.txt` prompt file into cache and shares/exports it cleanly.
-  static Future<void> exportPromptAsTxt(
-    String prompt, {
-    String prefix = 'prompt_gemini',
-  }) async {
-    final clean = prompt.trim();
-    if (clean.isEmpty) return;
-    final dir = await getTemporaryDirectory();
-    final code = 10000 + Random().nextInt(89999);
-    final file = File(p.join(dir.path, '${prefix}_$code.txt'));
-    await file.writeAsString(clean, flush: true);
-
-    await SharePlus.instance.share(
-      ShareParams(
-        files: <XFile>[XFile(file.path, mimeType: 'text/plain')],
-        subject: '${prefix}_$code.txt',
       ),
     );
   }

@@ -15,7 +15,13 @@ import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -24,9 +30,16 @@ class MainActivity : FlutterActivity() {
         private const val MAX_CLIPBOARD_BYTES = 25 * 1024 * 1024
     }
 
+    private val httpExecutor = Executors.newCachedThreadPool()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onDestroy() {
+        httpExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -97,6 +110,37 @@ class MainActivity : FlutterActivity() {
                             showToast(msg)
                         }
                         result.success(null)
+                    }
+
+                    "nativeHttpRequest" -> {
+                        val method = call.argument<String>("method")?.uppercase() ?: "GET"
+                        val urlStr = call.argument<String>("url")?.trim().orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val rawHeaders = call.argument<Map<String, Any?>>("headers") ?: emptyMap()
+                        val headers = rawHeaders.mapValues { it.value?.toString().orEmpty() }
+                        val body = call.argument<String>("body")
+                        val timeoutMs = call.argument<Int>("timeoutMs") ?: 60000
+
+                        if (urlStr.isEmpty()) {
+                            result.success(mapOf("error" to "Empty URL"))
+                            return@setMethodCallHandler
+                        }
+
+                        httpExecutor.execute {
+                            val responseMap = performNativeHttpRequest(
+                                method = method,
+                                urlStr = urlStr,
+                                headers = headers,
+                                body = body,
+                                timeoutMs = timeoutMs,
+                            )
+                            runOnUiThread {
+                                try {
+                                    result.success(responseMap)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
                     }
 
                     else -> result.notImplemented()
@@ -229,6 +273,67 @@ class MainActivity : FlutterActivity() {
 
         // 4. Gemini app not installed -> let Flutter open Gemini web cleanly
         return "web"
+    }
+
+    private fun performNativeHttpRequest(
+        method: String,
+        urlStr: String,
+        headers: Map<String, String>,
+        body: String?,
+        timeoutMs: Int,
+    ): Map<String, Any> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(urlStr)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = minOf(timeoutMs, 25000)
+                readTimeout = timeoutMs
+                useCaches = false
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Connection", "close")
+                for ((k, v) in headers) {
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        setRequestProperty(k, v)
+                    }
+                }
+            }
+
+            if (body != null && method != "GET" && method != "HEAD") {
+                conn.doOutput = true
+                if (!headers.keys.any { it.equals("Content-Type", ignoreCase = true) }) {
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val bytes = body.toByteArray(StandardCharsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = if (stream != null) {
+                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+                    reader.readText()
+                }
+            } else {
+                ""
+            }
+
+            mapOf(
+                "statusCode" to code,
+                "body" to text,
+            )
+        } catch (e: Exception) {
+            mapOf(
+                "error" to "${e.javaClass.simpleName}: ${e.message ?: "Network error"}",
+            )
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun readClipboardImage(): Map<String, Any>? {

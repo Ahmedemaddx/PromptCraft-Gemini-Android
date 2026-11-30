@@ -200,7 +200,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             actions: <Widget>[
               IconButton(
                 tooltip: s.t('updates_btn'),
-                onPressed: () => showFollowUpdatesSheet(context, s, ref: ref),
+                onPressed: () => checkAndHandleAppUpdate(context, ref),
                 icon: Badge(
                   isLabelVisible: ref.watch(availableUpdateProvider) != null,
                   child: const Icon(Icons.system_update_rounded, size: 20),
@@ -974,14 +974,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       const SizedBox(height: 14),
 
-                      // Dedicated Prominent Follow Updates Button (In-App + Website + WhatsApp Channel)
+                      // Dedicated Prominent Server-First Check Updates Button
                       AuroraCtaButton(
                         label: s.t('updates_btn'),
                         icon: Icons.system_update_rounded,
                         height: 48,
                         hapticsEnabled: settings.hapticsEnabled,
-                        onPressed: () =>
-                            showFollowUpdatesSheet(context, s, ref: ref),
+                        onPressed: () => checkAndHandleAppUpdate(context, ref),
                       ),
                       const SizedBox(height: 14),
                       const Divider(),

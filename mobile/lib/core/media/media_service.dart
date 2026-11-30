@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../constants/app_constants.dart';
+import '../network/resilient_http.dart';
 import '../prompt_engine/aspect_ratio_utils.dart';
 import 'native_bridge.dart';
 
@@ -77,14 +78,12 @@ class MediaService {
   })  : _picker = ImagePicker(),
         _compressor = compressor ?? _defaultHardwareCompress,
         _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 15),
-                receiveTimeout: const Duration(seconds: 25),
-                headers: const <String, Object>{
-                  'User-Agent': 'Mozilla/5.0 (Linux; Android 15) PromptGemini/2.1',
-                },
-              ),
+            createResilientDio(
+              connectTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 25),
+              headers: const <String, Object>{
+                'User-Agent': 'Mozilla/5.0 (Linux; Android 15) PromptGemini/2.1',
+              },
             );
 
   final ImagePicker _picker;

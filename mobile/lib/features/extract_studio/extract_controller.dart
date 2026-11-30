@@ -14,6 +14,7 @@ import '../../core/gemini/error_classifier.dart';
 import '../../core/gemini/gemini_api_client.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/media/media_service.dart';
+import '../../core/network/resilient_http.dart';
 import '../../core/quota/daily_quota_manager.dart';
 import '../../core/storage/app_settings_provider.dart';
 import '../../core/storage/history_database.dart';
@@ -201,7 +202,11 @@ class ExtractStudioNotifier extends Notifier<ExtractStudioState> {
               suggestion: null,
             ),
       GeminiErrorKind.network => (
-          message: s.t('err_network'),
+          message: usedCloudProxy
+              ? s.t('err_network_cloud', <String, Object?>{
+                  'reason': extractNetworkCauseHint(error, isArabic: s.isRtl),
+                })
+              : s.t('err_network'),
           suggestion: null,
         ),
       GeminiErrorKind.serverError => (

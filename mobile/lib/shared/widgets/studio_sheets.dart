@@ -11,6 +11,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/theme/app_palette.dart';
 import '../../app/theme/app_theme.dart';
+import '../../core/cloud/cloud_service.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/media/native_bridge.dart';
@@ -20,11 +21,124 @@ import 'brand_icons.dart';
 import 'premium_widgets.dart';
 import 'update_dialog.dart';
 
-/// Opens the Follow Updates sheet with Direct In-App Update check, Website, and WhatsApp Channel.
+/// Server-first Update Check Flow:
+/// 1. Checks the cloud server first to see if a newer release is available.
+/// 2. If an update exists -> launches the direct in-app update sheet immediately.
+/// 3. If the server confirms the app is up-to-date -> informs the user cleanly.
+/// 4. If contacting the server fails -> automatically opens the fallback sheet
+///    offering Official Website & WhatsApp Updates Channel (+ Retry button).
+Future<void> checkAndHandleAppUpdate(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final s = ref.read(appStringsProvider);
+  final p = context.palette;
+  final navigator = Navigator.of(context, rootNavigator: true);
+
+  var dialogOpen = true;
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    useRootNavigator: true,
+    builder: (dialogCtx) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+        content: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: p.brandBlue,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                s.t('upd_checking_server'),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ).whenComplete(() => dialogOpen = false);
+
+  CloudBootstrapResult res;
+  try {
+    final usingPersonal = ref.read(usingPersonalKeyProvider);
+    res = await ref.read(cloudServiceProvider).bootstrap(
+          lang: s.lang,
+          usesPersonalKey: usingPersonal,
+        );
+  } catch (e) {
+    res = CloudBootstrapResult(
+      serverReachable: false,
+      errorDetail: e.toString(),
+    );
+  }
+
+  if (dialogOpen && navigator.canPop()) {
+    navigator.pop();
+  }
+
+  if (res.quota != null) {
+    await ref.read(dailyQuotaProvider.notifier).syncFromServer(res.quota!);
+  }
+
+  if (!context.mounted) return;
+
+  if (res.update != null) {
+    ref.read(availableUpdateProvider.notifier).setUpdate(res.update);
+    await showInAppUpdateSheet(context, update: res.update!);
+    return;
+  }
+
+  if (res.serverReachable) {
+    showStudioSnack(
+      context,
+      s.t('upd_up_to_date', <String, Object?>{'ver': appVersion}),
+      isSuccess: true,
+      duration: const Duration(milliseconds: 3800),
+      action: SnackBarAction(
+        label: s.t('updates_channels_action'),
+        onPressed: () {
+          if (!context.mounted) return;
+          showFollowUpdatesSheet(
+            context,
+            s,
+            ref: ref,
+            serverFailed: false,
+          );
+        },
+      ),
+    );
+    return;
+  }
+
+  // Server check failed -> offer Website & WhatsApp Updates Channel fallback!
+  await showFollowUpdatesSheet(
+    context,
+    s,
+    ref: ref,
+    serverFailed: true,
+  );
+}
+
+/// Opens the Follow Updates sheet with Website and WhatsApp Channel
+/// (automatically triggered as fallback when the server check cannot be completed).
 Future<void> showFollowUpdatesSheet(
   BuildContext context,
   AppStrings s, {
   WidgetRef? ref,
+  bool serverFailed = false,
 }) {
   final p = context.palette;
   final hasWaChannel = updatesWhatsappChannelUrl.trim().isNotEmpty;
@@ -45,12 +159,14 @@ Future<void> showFollowUpdatesSheet(
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: p.primarySoft,
+                    color: serverFailed ? p.warnSoft : p.primarySoft,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
-                    Icons.system_update_rounded,
-                    color: p.brandBlue,
+                    serverFailed
+                        ? Icons.cloud_off_rounded
+                        : Icons.system_update_rounded,
+                    color: serverFailed ? p.warn : p.brandBlue,
                     size: 22,
                   ),
                 ),
@@ -66,56 +182,37 @@ Future<void> showFollowUpdatesSheet(
               ],
             ),
             const SizedBox(height: 10),
-            Text(
-              s.t('updates_sub'),
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: p.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // Direct In-App Update Check Option (No Browser Needed!)
-            if (ref != null) ...<Widget>[
-              _UpdateChannelCard(
-                color: p.brandViolet,
-                icon: const Icon(
-                  Icons.download_for_offline_rounded,
-                  color: Colors.white,
-                  size: 23,
+            if (serverFailed) ...<Widget>[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: p.warnSoft,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: p.warnBorder.withValues(alpha: 0.75),
+                  ),
                 ),
-                title: s.t('updates_check_inapp_t'),
-                subtitle: s.t('updates_check_inapp_d'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  showStudioSnack(context, s.t('upd_checking'));
-                  final usingPersonal = ref.read(usingPersonalKeyProvider);
-                  final res = await ref.read(cloudServiceProvider).bootstrap(
-                        lang: s.lang,
-                        usesPersonalKey: usingPersonal,
-                      );
-                  if (res.quota != null) {
-                    await ref
-                        .read(dailyQuotaProvider.notifier)
-                        .syncFromServer(res.quota!);
-                  }
-                  if (!context.mounted) return;
-                  if (res.update != null) {
-                    ref
-                        .read(availableUpdateProvider.notifier)
-                        .setUpdate(res.update);
-                    await showInAppUpdateSheet(context, update: res.update!);
-                  } else {
-                    showStudioSnack(
-                      context,
-                      s.t('upd_up_to_date', <String, Object?>{'ver': appVersion}),
-                      isSuccess: true,
-                    );
-                  }
-                },
+                child: Text(
+                  s.t('upd_server_failed_banner'),
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    height: 1.45,
+                    fontWeight: FontWeight.w700,
+                    color: p.warnText,
+                  ),
+                ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
+            ] else ...<Widget>[
+              Text(
+                s.t('updates_sub'),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: p.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 14),
             ],
 
             // Official Website Option
@@ -150,6 +247,18 @@ Future<void> showFollowUpdatesSheet(
                 }
               },
             ),
+
+            if (ref != null && serverFailed) ...<Widget>[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  checkAndHandleAppUpdate(context, ref);
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(s.t('upd_retry_server')),
+              ),
+            ],
           ],
         ),
       ),

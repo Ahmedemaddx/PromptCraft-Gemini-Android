@@ -15,6 +15,7 @@ import 'package:dio/dio.dart';
 
 import '../cloud/cloud_service.dart';
 import '../constants/app_constants.dart';
+import '../network/resilient_http.dart';
 import '../prompt_engine/prompt_engine.dart';
 import 'error_classifier.dart';
 
@@ -96,16 +97,14 @@ class GeminiCancelledException implements Exception {
 class GeminiApiClient {
   GeminiApiClient({Dio? dio})
       : _dio = dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-                connectTimeout: const Duration(seconds: 20),
-                receiveTimeout: const Duration(seconds: 55),
-                sendTimeout: const Duration(seconds: 45),
-                headers: const <String, Object>{
-                  'Content-Type': 'application/json',
-                },
-              ),
+            createResilientDio(
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              connectTimeout: const Duration(seconds: 22),
+              receiveTimeout: const Duration(seconds: 70),
+              sendTimeout: const Duration(seconds: 50),
+              headers: const <String, Object>{
+                'Content-Type': 'application/json',
+              },
             );
 
   final Dio _dio;
@@ -243,27 +242,74 @@ class GeminiApiClient {
     }
 
     try {
-      final resp = await _dio.post<Map<String, dynamic>>(
-        '$cleanBase/v1/gemini/generate',
-        data: <String, Object?>{
+      final res = await resilientCloudJsonRequest(
+        dio: _dio,
+        method: 'POST',
+        url: '$cleanBase/v1/gemini/generate',
+        headers: <String, String>{
+          'X-Device-Id': deviceId,
+          'X-App-Version': appVersion,
+          'X-Build-Number': '$appBuildNumber',
+        },
+        jsonBody: <String, Object?>{
           'device_id': deviceId,
           'model': model,
           'action': action,
           'payload': payload,
         },
+        receiveTimeout: const Duration(seconds: 70),
+        sendTimeout: const Duration(seconds: 50),
         cancelToken: cancelToken,
-        options: Options(
-          receiveTimeout: const Duration(seconds: 55),
-          sendTimeout: const Duration(seconds: 45),
-          headers: <String, Object>{
-            'X-Device-Id': deviceId,
-            'X-App-Version': appVersion,
-            'X-Build-Number': '$appBuildNumber',
-          },
-        ),
       );
 
-      final body = resp.data ?? <String, dynamic>{};
+      if (!res.isOk) {
+        final respBody = res.data;
+        if (respBody != null) {
+          final errKind = respBody['error_kind']?.toString() ?? '';
+          final msg =
+              respBody['message']?.toString() ?? 'HTTP ${res.statusCode}';
+          if (errKind == 'invalid_argument') {
+            final reqOpts = RequestOptions(
+              path: '$cleanBase/v1/gemini/generate',
+            );
+            throw DioException(
+              requestOptions: reqOpts,
+              response: Response<Map<String, dynamic>>(
+                requestOptions: reqOpts,
+                statusCode: res.statusCode,
+                data: respBody,
+              ),
+              type: DioExceptionType.badResponse,
+              message: msg,
+            );
+          }
+          final mappedKind = switch (errKind) {
+            'app_daily_limit' => GeminiErrorKind.appDailyLimit,
+            'api_daily_quota' => GeminiErrorKind.dailyQuota,
+            'api_rate_limit' => GeminiErrorKind.rateLimit,
+            'model_not_found' => GeminiErrorKind.modelUnavailable,
+            'service_unavailable' => GeminiErrorKind.serverError,
+            'server_error' => GeminiErrorKind.serverError,
+            _ => res.statusCode == 429
+                ? GeminiErrorKind.rateLimit
+                : GeminiErrorKind.serverError,
+          };
+          throw GeminiApiException(
+            kind: mappedKind,
+            technicalDetail: msg,
+            usedBuiltInKeys: true,
+          );
+        }
+        throw GeminiApiException(
+          kind: res.statusCode == 429
+              ? GeminiErrorKind.rateLimit
+              : GeminiErrorKind.serverError,
+          technicalDetail: 'HTTP ${res.statusCode}: ${res.rawBody}',
+          usedBuiltInKeys: true,
+        );
+      }
+
+      final body = res.data ?? <String, dynamic>{};
       final geminiData = body['data'];
       if (geminiData is! Map<String, dynamic>) {
         throw const GeminiApiException(
@@ -282,28 +328,10 @@ class GeminiApiClient {
       if (CancelToken.isCancel(e)) {
         throw const GeminiCancelledException();
       }
-      final respBody = e.response?.data;
-      if (respBody is Map<String, dynamic>) {
-        final errKind = respBody['error_kind']?.toString() ?? '';
-        final msg = respBody['message']?.toString() ?? extractGeminiErrorMessage(e);
-        if (errKind == 'invalid_argument') {
-          // Propagate raw DioException so caller retries plain JSON without responseSchema
-          rethrow;
-        }
-        final mappedKind = switch (errKind) {
-          'app_daily_limit' => GeminiErrorKind.appDailyLimit,
-          'api_daily_quota' => GeminiErrorKind.dailyQuota,
-          'api_rate_limit' => GeminiErrorKind.rateLimit,
-          'model_not_found' => GeminiErrorKind.modelUnavailable,
-          'service_unavailable' => GeminiErrorKind.serverError,
-          'server_error' => GeminiErrorKind.serverError,
-          _ => classifyGeminiError(e),
-        };
-        throw GeminiApiException(
-          kind: mappedKind,
-          technicalDetail: msg,
-          usedBuiltInKeys: true,
-        );
+      if (e.response?.data is Map<String, dynamic> &&
+          (e.response!.data as Map<String, dynamic>)['error_kind'] ==
+              'invalid_argument') {
+        rethrow;
       }
       throw GeminiApiException(
         kind: classifyGeminiError(e),

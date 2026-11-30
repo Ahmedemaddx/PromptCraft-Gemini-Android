@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../constants/app_constants.dart';
 import '../media/native_bridge.dart';
+import '../network/resilient_http.dart';
 import '../storage/secure_key_vault.dart';
 
 @immutable
@@ -114,10 +115,14 @@ class CloudBootstrapResult {
   const CloudBootstrapResult({
     this.quota,
     this.update,
+    this.serverReachable = false,
+    this.errorDetail,
   });
 
   final CloudQuotaSnapshot? quota;
   final AppUpdateInfo? update;
+  final bool serverReachable;
+  final String? errorDetail;
 }
 
 class CloudService {
@@ -130,16 +135,14 @@ class CloudService {
             .trim()
             .replaceAll(RegExp(r'/+$'), ''),
         _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 15),
-                sendTimeout: const Duration(seconds: 10),
-                headers: const <String, Object>{
-                  'Content-Type': 'application/json',
-                  'Accept': 'application/json',
-                },
-              ),
+            createResilientDio(
+              connectTimeout: const Duration(seconds: 12),
+              receiveTimeout: const Duration(seconds: 18),
+              sendTimeout: const Duration(seconds: 12),
+              headers: const <String, Object>{
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+              },
             );
 
   final SecureKeyVault _vault;
@@ -170,12 +173,20 @@ class CloudService {
   }) async {
     final deviceInfo = await NativeAndroidBridge.getDeviceInfo();
 
+    String? lastErr;
     if (isConfigured) {
       try {
         final deviceId = await getDeviceId();
-        final resp = await _dio.post<Map<String, dynamic>>(
-          '$_workerBaseUrl/v1/bootstrap',
-          data: <String, Object>{
+        final res = await resilientCloudJsonRequest(
+          dio: _dio,
+          method: 'POST',
+          url: '$_workerBaseUrl/v1/bootstrap',
+          headers: <String, String>{
+            'X-Device-Id': deviceId,
+            'X-App-Version': appVersion,
+            'X-Build-Number': '$appBuildNumber',
+          },
+          jsonBody: <String, Object?>{
             'device_id': deviceId,
             'app_version': appVersion,
             'build_number': appBuildNumber,
@@ -185,17 +196,12 @@ class CloudService {
             'lang': lang,
             'uses_personal_key': usesPersonalKey,
           },
-          options: Options(
-            headers: <String, Object>{
-              'X-Device-Id': deviceId,
-              'X-App-Version': appVersion,
-              'X-Build-Number': '$appBuildNumber',
-            },
-          ),
+          receiveTimeout: const Duration(seconds: 18),
+          sendTimeout: const Duration(seconds: 12),
         );
 
-        final data = resp.data;
-        if (data != null) {
+        final data = res.data;
+        if (res.isOk && data != null) {
           final quota = CloudQuotaSnapshot.tryParse(data);
           AppUpdateInfo? update;
           final rawUpdate = data['update'];
@@ -216,34 +222,43 @@ class CloudService {
               update = parsed;
             }
           }
-          return CloudBootstrapResult(quota: quota, update: update);
+          return CloudBootstrapResult(
+            quota: quota,
+            update: update,
+            serverReachable: true,
+          );
         }
-      } catch (_) {
-        // Fallback smoothly to direct GitHub Releases check below
+        lastErr = 'HTTP ${res.statusCode}';
+      } catch (e) {
+        lastErr = e.toString();
       }
     }
 
-    final ghUpdate = await checkGithubReleaseDirect(abi: deviceInfo.abi);
-    return CloudBootstrapResult(update: ghUpdate);
+    final ghCheck = await _checkGithubReleaseWithStatus(abi: deviceInfo.abi);
+    return CloudBootstrapResult(
+      update: ghCheck.update,
+      serverReachable: ghCheck.reachable,
+      errorDetail: lastErr,
+    );
   }
 
-  /// Directly queries public GitHub Releases API to detect newer APKs when
-  /// Cloudflare Worker is offline or not configured yet.
-  Future<AppUpdateInfo?> checkGithubReleaseDirect({
-    required String abi,
-  }) async {
+  Future<({bool reachable, AppUpdateInfo? update})>
+      _checkGithubReleaseWithStatus({required String abi}) async {
     try {
-      final resp = await _dio.get<Map<String, dynamic>>(
-        'https://api.github.com/repos/$githubRepoSlug/releases/latest',
-        options: Options(
-          headers: const <String, Object>{
-            'Accept': 'application/vnd.github+json',
-            'User-Agent': 'PromptGemini/$appVersion',
-          },
-        ),
+      final res = await resilientCloudJsonRequest(
+        dio: _dio,
+        method: 'GET',
+        url: 'https://api.github.com/repos/$githubRepoSlug/releases/latest',
+        headers: const <String, String>{
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'PromptGemini/$appVersion',
+        },
+        receiveTimeout: const Duration(seconds: 12),
       );
-      final data = resp.data;
-      if (data == null) return null;
+      final data = res.data;
+      if (!res.isOk || data == null) {
+        return (reachable: false, update: null);
+      }
 
       final tag = (data['tag_name']?.toString() ?? '')
           .replaceFirst(RegExp(r'^[vV]'), '')
@@ -263,10 +278,19 @@ class CloudService {
         apkUrl: apkUrl,
         fallbackUrl: htmlUrl,
       );
-      return info.isNewerThan() ? info : null;
+      return (reachable: true, update: info.isNewerThan() ? info : null);
     } catch (_) {
-      return null;
+      return (reachable: false, update: null);
     }
+  }
+
+  /// Directly queries public GitHub Releases API to detect newer APKs when
+  /// Cloudflare Worker is offline or not configured yet.
+  Future<AppUpdateInfo?> checkGithubReleaseDirect({
+    required String abi,
+  }) async {
+    final res = await _checkGithubReleaseWithStatus(abi: abi);
+    return res.update;
   }
 
   static String _pickBestApkFromGithubAssets(Object? rawAssets, String abi) {
@@ -345,17 +369,17 @@ class CloudService {
     if (!isConfigured) return;
     try {
       final deviceId = await getDeviceId();
-      await _dio.post<Map<String, dynamic>>(
-        '$_workerBaseUrl/v1/telemetry',
-        data: <String, Object>{
+      await resilientCloudJsonRequest(
+        dio: _dio,
+        method: 'POST',
+        url: '$_workerBaseUrl/v1/telemetry',
+        jsonBody: <String, Object?>{
           'device_id': deviceId,
           'event': event,
           'uses_personal_key': usesPersonalKey,
         },
-        options: Options(
-          receiveTimeout: const Duration(seconds: 6),
-          sendTimeout: const Duration(seconds: 6),
-        ),
+        receiveTimeout: const Duration(seconds: 8),
+        sendTimeout: const Duration(seconds: 8),
       );
     } catch (_) {}
   }
@@ -366,10 +390,13 @@ class CloudService {
     if (!isConfigured) {
       return List<String>.from(freeTierModels);
     }
-    final resp = await _dio.get<Map<String, dynamic>>(
-      '$_workerBaseUrl/v1/gemini/models',
+    final res = await resilientCloudJsonRequest(
+      dio: _dio,
+      method: 'GET',
+      url: '$_workerBaseUrl/v1/gemini/models',
+      receiveTimeout: const Duration(seconds: 15),
     );
-    final raw = resp.data?['models'];
+    final raw = res.isOk ? res.data?['models'] : null;
     if (raw is List<dynamic>) {
       final filtered = filterAndSortModels(raw.map((e) => e.toString()));
       if (filtered.isNotEmpty) return filtered;

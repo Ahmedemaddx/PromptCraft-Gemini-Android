@@ -104,6 +104,9 @@ const Map<String, Map<String, String>> _translations =
     'suggest_busy_body':
         'تعذّر إكمال الطلب عبر مفاتيح البرنامج حالياً. أضف مفتاحك الخاص المجاني للعمل بشكل مباشر وسريع.',
     'err_network': 'تعذّر الاتصال بالإنترنت — تأكد من الشبكة وحاول مرة أخرى.',
+    'err_network_prefix': 'تعذّر الاتصال بالسيرفر',
+    'err_network_cloud':
+        'تعذّر الاتصال بالسيرفر ({reason}) — تأكد من الإنترنت وضبط التاريخ أو أضف مفتاحك الخاص من الإعدادات.',
     'err_server': 'خوادم Google Gemini مشغولة مؤقتاً — يرجى المحاولة بعد لحظات.',
     'err_safety':
         'عادت الاستجابة فارغة أو تم حجبها من فلاتر الأمان — جرّب صورة أخرى أو تعديلاً مختلفاً.',
@@ -148,6 +151,11 @@ const Map<String, Map<String, String>> _translations =
     'updates_wa_soon':
         'سيتم تفعيل رابط قناة الواتساب قريباً — يمكنك متابعة التحديثات الآن عبر الموقع الرسمي.',
     'upd_checking': 'جاري البحث عن تحديثات جديدة…',
+    'upd_checking_server': 'جاري التحقق من وجود تحديثات من السيرفر…',
+    'upd_server_failed_banner':
+        'تعذّر التحقق من سيرفر التحديثات حالياً — يمكنك التحقق والتحديث مباشرة عبر الموقع الرسمي أو قناة الواتساب:',
+    'upd_retry_server': 'إعادة الفحص من السيرفر',
+    'updates_channels_action': 'قنوات التحديث',
     'upd_up_to_date': 'أنت تستخدم أحدث إصدار بالفعل (v{ver}) ✨',
     'upd_new_title': 'يتوفر تحديث جديد للبرنامج!',
     'upd_whats_new': 'ما الجديد في هذا الإصدار:',
@@ -440,6 +448,9 @@ const Map<String, Map<String, String>> _translations =
     'suggest_busy_body':
         'Unable to complete the request via built-in keys right now. Add your own free Gemini key for direct, reliable access.',
     'err_network': 'No internet connection — check your network and try again.',
+    'err_network_prefix': 'Could not reach server',
+    'err_network_cloud':
+        'Could not reach server ({reason}) — check your connection/date or add your own free key in Settings.',
     'err_server': 'Google Gemini servers are temporarily busy — please retry shortly.',
     'err_safety':
         'Response was empty or blocked by safety filters — try another photo or wording.',
@@ -484,6 +495,11 @@ const Map<String, Map<String, String>> _translations =
     'updates_wa_soon':
         'WhatsApp channel link is coming soon — follow updates via the official website for now.',
     'upd_checking': 'Checking for updates…',
+    'upd_checking_server': 'Checking server for new updates…',
+    'upd_server_failed_banner':
+        'Could not reach the update server right now — you can check & update via the official website or WhatsApp channel:',
+    'upd_retry_server': 'Retry Server Check',
+    'updates_channels_action': 'Channels',
     'upd_up_to_date': 'You are already on the latest version (v{ver}) ✨',
     'upd_new_title': 'A New Update Is Available!',
     'upd_whats_new': 'What’s New:',

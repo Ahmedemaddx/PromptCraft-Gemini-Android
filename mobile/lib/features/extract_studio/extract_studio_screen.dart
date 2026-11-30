@@ -380,12 +380,15 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
             onAddOwnKey: () => context.go('/settings'),
           );
         } else if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
-          final isKeyErr = next.errorMessage == s.t('err_personal_key_invalid');
+          final showSettingsAction =
+              next.errorMessage == s.t('err_personal_key_invalid') ||
+                  next.errorMessage!.contains(s.t('err_network_prefix'));
           showStudioSnack(
             context,
             next.errorMessage!,
             isError: true,
-            action: isKeyErr
+            duration: const Duration(milliseconds: 4500),
+            action: showSettingsAction
                 ? SnackBarAction(
                     label: s.t('go_settings'),
                     onPressed: () => context.go('/settings'),
@@ -496,7 +499,7 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
               ),
               IconButton(
                 tooltip: s.t('updates_btn'),
-                onPressed: () => showFollowUpdatesSheet(context, s, ref: ref),
+                onPressed: () => checkAndHandleAppUpdate(context, ref),
                 icon: Badge(
                   isLabelVisible: ref.watch(availableUpdateProvider) != null,
                   child: const Icon(Icons.system_update_rounded, size: 20),
@@ -890,75 +893,125 @@ class _ExtractStudioScreenState extends ConsumerState<ExtractStudioScreen> {
                       ],
                       const SizedBox(height: 12),
 
-                      // Primary Open in Gemini + Copy + Share + Export Row
+                      // Primary Open in Gemini + Copy + Share Row (clean balanced 3-button layout)
                       Row(
                         children: <Widget>[
                           Expanded(
-                            flex: 3,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: p.ok,
-                                foregroundColor: Colors.white,
-                              ),
-                              onPressed: studio.prompt.trim().isEmpty
-                                  ? null
-                                  : _openInGemini,
-                              icon: const Icon(
-                                Icons.rocket_launch_rounded,
-                                size: 17,
-                              ),
-                              label: Text(
-                                s.t('open_gemini'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                            flex: 5,
+                            child: SizedBox(
+                              height: 46,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: p.ok,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 46),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: studio.prompt.trim().isEmpty
+                                    ? null
+                                    : _openInGemini,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      const Icon(
+                                        Icons.rocket_launch_rounded,
+                                        size: 17,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        s.t('open_gemini'),
+                                        maxLines: 1,
+                                        style: const TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor:
-                                    _justCopied ? p.ok : p.brandBlue,
-                              ),
-                              onPressed: studio.prompt.trim().isEmpty
-                                  ? null
-                                  : _copyPrompt,
-                              icon: Icon(
-                                _justCopied
-                                    ? Icons.check_rounded
-                                    : Icons.copy_rounded,
-                                size: 17,
-                              ),
-                              label: Text(
-                                _justCopied ? s.t('copied') : s.t('copy'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                            flex: 3,
+                            child: SizedBox(
+                              height: 46,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor:
+                                      _justCopied ? p.ok : p.brandBlue,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 46),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: studio.prompt.trim().isEmpty
+                                    ? null
+                                    : _copyPrompt,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        _justCopied
+                                            ? Icons.check_rounded
+                                            : Icons.copy_rounded,
+                                        size: 17,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        _justCopied
+                                            ? s.t('copied')
+                                            : s.t('copy'),
+                                        maxLines: 1,
+                                        style: const TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          IconButton.outlined(
-                            tooltip: s.t('share'),
-                            onPressed: studio.prompt.trim().isEmpty
-                                ? null
-                                : () => NativeAndroidBridge.sharePromptText(
-                                      studio.prompt,
-                                    ),
-                            icon: const Icon(Icons.share_rounded, size: 19),
-                          ),
-                          const SizedBox(width: 4),
-                          IconButton.outlined(
-                            tooltip: s.t('save_txt'),
-                            onPressed: studio.prompt.trim().isEmpty
-                                ? null
-                                : () => NativeAndroidBridge.exportPromptAsTxt(
-                                      studio.prompt,
-                                    ),
-                            icon: const Icon(
-                              Icons.description_outlined,
-                              size: 19,
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 46,
+                            height: 46,
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(46, 46),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              onPressed: studio.prompt.trim().isEmpty
+                                  ? null
+                                  : () => NativeAndroidBridge.sharePromptText(
+                                        studio.prompt,
+                                      ),
+                              child: Tooltip(
+                                message: s.t('share'),
+                                child: const Icon(
+                                  Icons.share_rounded,
+                                  size: 20,
+                                ),
+                              ),
                             ),
                           ),
                         ],
